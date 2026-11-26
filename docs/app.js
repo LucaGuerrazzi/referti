@@ -120,6 +120,7 @@ let bustaCorrente = null; // file cifrato caricato
 const selezionePDF = new Set();
 const FILTRO_DEFAULT = { periodo: "tutto", da: "", a: "", valori: "tutti", tipi: Object.keys(TIPI), analitiModo: "tutti", analiti: [] };
 let filtro = { ...FILTRO_DEFAULT, ...store.get("filtro", {}) };
+let optGrafici = { liscia: true, tendenza: true, ...store.get("grafici", {}) };
 
 const nomeAnalita = (id) => DATI?.dizionario?.[id]?.descrizione || id;
 const etichettaConUnita = (id, u) => { const n = nomeAnalita(id); return !u || n.includes(`(${u})`) ? n : `${n} (${u})`; };
@@ -347,6 +348,53 @@ function renderDocumenti() {
 // =====================================================================
 // Grafici SVG
 // =====================================================================
+// Curva monotona (Fritsch–Carlson): passa per tutti i punti senza superarli,
+// quindi non inventa massimi o minimi che non sono nei dati.
+function pathMonotono(pt) {
+  const n = pt.length;
+  if (n < 2) return "";
+  if (n === 2) return `M${pt[0][0].toFixed(1)},${pt[0][1].toFixed(1)}L${pt[1][0].toFixed(1)},${pt[1][1].toFixed(1)}`;
+  const dx = [], sec = [];
+  for (let i = 0; i < n - 1; i++) {
+    dx.push(pt[i + 1][0] - pt[i][0]);
+    sec.push(dx[i] > 0 ? (pt[i + 1][1] - pt[i][1]) / dx[i] : 0);
+  }
+  const m = [sec[0]];
+  for (let i = 1; i < n - 1; i++) m.push(sec[i - 1] * sec[i] <= 0 || dx[i - 1] === 0 || dx[i] === 0 ? 0 : (sec[i - 1] + sec[i]) / 2);
+  m.push(sec[n - 2]);
+  for (let i = 0; i < n - 1; i++) {
+    if (sec[i] === 0) { m[i] = 0; m[i + 1] = 0; continue; }
+    const a = m[i] / sec[i], b = m[i + 1] / sec[i], q = a * a + b * b;
+    if (q > 9) { const t = 3 / Math.sqrt(q); m[i] = t * a * sec[i]; m[i + 1] = t * b * sec[i]; }
+  }
+  let d = `M${pt[0][0].toFixed(1)},${pt[0][1].toFixed(1)}`;
+  for (let i = 0; i < n - 1; i++) {
+    const [x0, y0] = pt[i], [x1, y1] = pt[i + 1];
+    if (dx[i] === 0) { d += `L${x1.toFixed(1)},${y1.toFixed(1)}`; continue; }
+    const h = dx[i] / 3;
+    d += `C${(x0 + h).toFixed(1)},${(y0 + m[i] * h).toFixed(1)} ${(x1 - h).toFixed(1)},${(y1 - m[i + 1] * h).toFixed(1)} ${x1.toFixed(1)},${y1.toFixed(1)}`;
+  }
+  return d;
+}
+// Retta di tendenza ai minimi quadrati sul tempo. Esclude i valori con < o >
+// (non sono misure esatte). Richiede almeno 3 misure in almeno 2 date diverse.
+function tendenzaLineare(punti) {
+  const p = punti.filter((x) => x.num != null && !x.qualificatore);
+  const ts = p.map((x) => Date.parse(x.data) / 86400000);
+  if (p.length < 3 || new Set(ts).size < 2) return null;
+  const n = p.length, mt = ts.reduce((a, b) => a + b, 0) / n, my = p.reduce((a, x) => a + x.num, 0) / n;
+  let sxy = 0, sxx = 0;
+  p.forEach((x, i) => { sxy += (ts[i] - mt) * (x.num - my); sxx += (ts[i] - mt) ** 2; });
+  const k = sxy / sxx; // unità al giorno
+  return { n, perAnno: k * 365.25, y: (t) => my + k * (t / 86400000 - mt), t0: Math.min(...ts) * 86400000, t1: Math.max(...ts) * 86400000 };
+}
+function fmtTendenza(tr, unita) {
+  if (!tr) return "";
+  const v = tr.perAnno, a = Math.abs(v);
+  const r = a === 0 ? "0" : a >= 100 ? Math.round(v).toString() : Number(v.toPrecision(2)).toString();
+  return `tendenza ${v > 0 ? "+" : ""}${fmtNum(r)} ${unita && unita !== "(senza unità)" ? unita + " " : ""}/anno (${tr.n} misure)`;
+}
+
 function grafico(punti, opz = {}) {
   const W = opz.w || Math.max(320, Math.min(640, window.innerWidth - 56)), H = opz.h || Math.round(W * 0.34), ml = 44, mr = 12, mt = 10, mb = 26;
   const xs = punti.map((p) => Date.parse(p.data));
@@ -354,7 +402,8 @@ function grafico(punti, opz = {}) {
   if (x0 === x1) { x0 -= 30 * 86400000; x1 += 30 * 86400000; }
   const ult = punti[punti.length - 1];
   const rmin = ult.rif_min, rmax = ult.rif_max;
-  const ys = punti.map((p) => p.num).concat([rmin, rmax].filter((v) => v != null));
+  const tr = optGrafici.tendenza ? tendenzaLineare(punti) : null;
+  const ys = punti.map((p) => p.num).concat([rmin, rmax].filter((v) => v != null)).concat(tr ? [tr.y(tr.t0), tr.y(tr.t1)] : []);
   let y0 = Math.min(...ys), y1 = Math.max(...ys);
   if (y0 === y1) { y0 -= Math.abs(y0) * 0.1 || 1; y1 += Math.abs(y1) * 0.1 || 1; }
   const pad = (y1 - y0) * 0.12; y0 -= pad; y1 += pad;
@@ -391,7 +440,13 @@ function grafico(punti, opz = {}) {
     const x = ancora === "start" ? Math.max(X(t), ml) : ancora === "end" ? Math.min(X(t), W - mr) : X(t);
     s += `<text class="etic" x="${x}" y="${H - 8}" text-anchor="${ancora}">${l}</text>`;
   });
-  if (punti.length > 1) s += `<polyline class="linea" points="${punti.map((p) => `${X(Date.parse(p.data)).toFixed(1)},${Y(p.num).toFixed(1)}`).join(" ")}"/>`;
+  if (tr) s += `<line class="trend" x1="${X(tr.t0).toFixed(1)}" y1="${Y(tr.y(tr.t0)).toFixed(1)}" x2="${X(tr.t1).toFixed(1)}" y2="${Y(tr.y(tr.t1)).toFixed(1)}"><title>${esc(fmtTendenza(tr, ult.unita))}</title></line>`;
+  if (punti.length > 1) {
+    const xy = punti.map((p) => [X(Date.parse(p.data)), Y(p.num)]);
+    s += optGrafici.liscia
+      ? `<path class="linea" d="${pathMonotono(xy)}"/>`
+      : `<polyline class="linea" points="${xy.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ")}"/>`;
+  }
   for (const p of punti) {
     const cls = `punto ${fuori(p) ? p.flag : ""} ${p.qualificatore ? "qual" : ""}`;
     s += `<circle class="${cls}" cx="${X(Date.parse(p.data)).toFixed(1)}" cy="${Y(p.num).toFixed(1)}" r="${fuori(p) ? 5 : 4}"><title>${fmtData(p.data)}: ${esc(p.valore)} ${esc(p.unita)}${fuori(p) ? (p.flag === "H" ? " (alto)" : " (basso)") : ""}</title></circle>`;
@@ -422,7 +477,12 @@ function renderAndamenti() {
   const el = $("#vista-andamenti");
   const graf = graficiPerAnalita(serieFiltrate());
   if (!graf.length) { el.innerHTML = `<p class="vuoto">Nessun valore con i filtri attuali.</p>`; return; }
-  let h = filtro.valori === "fuori" ? `<p class="info">Sono mostrati gli analiti con almeno un valore fuori range nel periodo, con tutti i loro punti.</p>` : "";
+  let h = `<div class="opz-grafici">
+      <label class="check"><input type="checkbox" id="chk-liscia" ${optGrafici.liscia ? "checked" : ""}> Linea continua</label>
+      <label class="check"><input type="checkbox" id="chk-tendenza" ${optGrafici.tendenza ? "checked" : ""}> Retta di tendenza</label>
+    </div>
+    ${optGrafici.tendenza ? `<p class="nota">Retta di tendenza: regressione lineare sui valori del periodo filtrato (almeno 3 misure, esclusi i valori con &lt; o &gt;). È una descrizione dei punti, non una previsione né una valutazione clinica.</p>` : ""}`;
+  h += filtro.valori === "fuori" ? `<p class="info">Sono mostrati gli analiti con almeno un valore fuori range nel periodo, con tutti i loro punti.</p>` : "";
   let gruppo = null;
   for (const g of graf) {
     const gr = gruppoDi(g.id);
@@ -430,7 +490,7 @@ function renderAndamenti() {
     const ult = g.punti[g.punti.length - 1];
     h += `<div class="grafico-box">
       <div class="grafico-testa"><span class="nome">${esc(etichettaConUnita(g.id, g.unita))}</span>
-        <span class="ultimo">ultimo: <strong>${esc(fmtNum(ult.valore))}</strong> il ${fmtData(ult.data)} ${fuori(ult) ? `<span class="badge ${ult.flag === "H" ? "alto" : "basso"}">${ult.flag === "H" ? "alto" : "basso"}</span>` : ""} · rif. ${esc(rifTesto(ult)) || "—"}</span></div>
+        <span class="ultimo">${optGrafici.tendenza && tendenzaLineare(g.punti) ? `<span class="tend-testo">${esc(fmtTendenza(tendenzaLineare(g.punti), g.unita))}</span> · ` : ""}ultimo: <strong>${esc(fmtNum(ult.valore))}</strong> il ${fmtData(ult.data)} ${fuori(ult) ? `<span class="badge ${ult.flag === "H" ? "alto" : "basso"}">${ult.flag === "H" ? "alto" : "basso"}</span>` : ""} · rif. ${esc(rifTesto(ult)) || "—"}</span></div>
       ${g.avvisoUnita ? `<div class="avviso-box">Unità diverse per questo analita (${g.avvisoUnita.map(esc).join(", ")}): mostrate in grafici separati.</div>` : ""}
       ${rangeVariabile(g.punti) ? `<p class="nota">Il range di riferimento è cambiato nel tempo: la banda mostra quello dell'ultimo referto.</p>` : ""}
       ${grafico(g.punti, { titolo: nomeAnalita(g.id) })}
@@ -438,6 +498,9 @@ function renderAndamenti() {
     </div>`;
   }
   el.innerHTML = h + "</div>";
+  const salva = () => { optGrafici = { liscia: $("#chk-liscia").checked, tendenza: $("#chk-tendenza").checked }; store.set("grafici", optGrafici); renderAndamenti(); };
+  $("#chk-liscia").onchange = salva;
+  $("#chk-tendenza").onchange = salva;
 }
 
 // =====================================================================
@@ -644,7 +707,7 @@ function generaStampa() {
   if (opz.tabella && qual.length && filtro.valori === "tutti") h += `<h3>Risultati qualitativi</h3><table><tr><th>Data</th><th>Esame</th><th>Esito</th><th>Riferimento</th></tr>${qual.map(({ d, r }) => `<tr><td>${fmtData(d.data)}</td><td>${esc(r.esame)}</td><td>${esc(r.esito)}</td><td>${esc(r.riferimento)}</td></tr>`).join("")}</table>`;
   if (opz.grafici && graf.length) {
     const multi = graf.filter((g) => g.punti.length >= 2);
-    if (multi.length) h += `<h2>Andamenti (analiti con almeno 2 misure)</h2><p class="avvertenza">Banda verde: range di riferimento dell'ultimo referto. Punti vuoti: valori fuori range.</p><div class="grafici">${multi.map((g) => `<div class="graf"><div class="nome">${esc(etichettaConUnita(g.id, g.unita))}</div>${grafico(g.punti, { w: 420, h: 150, titolo: nomeAnalita(g.id) })}</div>`).join("")}</div>`;
+    if (multi.length) h += `<h2>Andamenti (analiti con almeno 2 misure)</h2><p class="avvertenza">Banda verde: range di riferimento dell'ultimo referto. Punti vuoti: valori fuori range.${optGrafici.tendenza ? " Linea tratteggiata: retta di tendenza (regressione lineare sui valori del periodo, almeno 3 misure); descrive i punti, non è una previsione." : ""}</p><div class="grafici">${multi.map((g) => `<div class="graf"><div class="nome">${esc(etichettaConUnita(g.id, g.unita))}</div>${optGrafici.tendenza && tendenzaLineare(g.punti) ? `<div class="avvertenza">${esc(fmtTendenza(tendenzaLineare(g.punti), g.unita))}</div>` : ""}${grafico(g.punti, { w: 420, h: 150, titolo: nomeAnalita(g.id) })}</div>`).join("")}</div>`;
   }
   if (opz.documenti) {
     const nonLab = docs.filter((d) => !eLab(d));

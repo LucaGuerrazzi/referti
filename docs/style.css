@@ -148,6 +148,9 @@ svg .banda { fill: var(--banda); }
 svg .limite { stroke: #7cb48a; stroke-dasharray: 4 3; }
 svg .linea { stroke: var(--primario); fill: none; stroke-width: 2; }
 svg .punto { fill: var(--primario); }
+svg .trend { stroke: var(--testo-2); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.opz-grafici { display: flex; gap: 1.2rem; flex-wrap: wrap; }
+.tend-testo { color: var(--testo-2); }
 svg .punto.H { fill: var(--alto); }
 svg .punto.L { fill: var(--basso); }
 svg .punto.qual { fill: var(--superficie); stroke: var(--primario); stroke-width: 2; }
@@ -193,6 +196,7 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
   .stampa svg .banda { fill: #e6f2e8; }
   .stampa svg .limite { stroke: #6a9; stroke-dasharray: 3 2; }
   .stampa svg .linea { stroke: #000; fill: none; stroke-width: 1.5; }
+  .stampa svg .trend { stroke: #666; stroke-width: 1.2; stroke-dasharray: 5 3; }
   .stampa svg .punto { fill: #000; }
   .stampa svg .punto.H, .stampa svg .punto.L { fill: #fff; stroke: #000; stroke-width: 2; }
   .stampa svg .punto.qual { fill: #fff; stroke: #000; stroke-width: 1; }
