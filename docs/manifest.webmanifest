@@ -1,0 +1,13 @@
+{
+  "name": "Referti",
+  "short_name": "Referti",
+  "description": "Archivio personale di referti, con dati cifrati sul dispositivo",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f6f7f8",
+  "theme_color": "#1f4e5f",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

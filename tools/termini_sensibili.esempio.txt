@@ -1,0 +1,17 @@
+# Copia questo file come termini_sensibili.txt e compilalo. NON metterlo in un repository.
+# Un termine per riga. Le righe che iniziano con # sono ignorate. Maiuscole/minuscole indifferenti.
+# Codice fiscale e numero di tessera sanitaria vengono cercati in automatico: non servono qui.
+
+# Cognome e nome su righe separate (i referti li scrivono in ordini diversi)
+Cognome
+Nome
+
+# Data di nascita in tutti i formati che compaiono nei referti
+GG/MM/AAAA
+GG-MM-AAAA
+GG.MM.AAAA
+
+# Indirizzo di residenza (via e numero civico; il comune solo se non compare anche altrove)
+Via Esempio 1
+
+# Eventuali identificativi: ID paziente, numero di accettazione ricorrente, telefono, email

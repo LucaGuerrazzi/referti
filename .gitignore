@@ -1,0 +1,15 @@
+# Dati personali: NON devono mai finire in questo repository
+termini_sensibili.txt
+quadro_attuale.md
+dati_referti.enc
+*.enc
+*.pdf
+referti_originali/
+referti_redatti/
+trascrizioni/
+report_redazione.csv
+
+# Python
+__pycache__/
+*.pyc
+.python-version

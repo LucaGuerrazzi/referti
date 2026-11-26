@@ -1,0 +1,756 @@
+/* Referti — app locale. Nessuna richiesta di rete con dati: il file cifrato viene
+   decifrato solo in memoria, nel browser. */
+"use strict";
+
+// =====================================================================
+// Utilità
+// =====================================================================
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const oggiISO = () => new Date().toISOString().slice(0, 10);
+const fmtData = (iso) => (iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}` : "—");
+const fmtDataBreve = (iso) => (iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(2, 4)}` : "—");
+const giorniTra = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
+function sottraiMesi(iso, mesi) {
+  const d = new Date(iso + "T00:00:00Z");
+  d.setUTCMonth(d.getUTCMonth() - mesi);
+  return d.toISOString().slice(0, 10);
+}
+const fmtNum = (n) => (n == null ? "" : String(n).replace(".", ","));
+
+const store = {
+  get(k, def) { try { const v = localStorage.getItem(k); return v == null ? def : JSON.parse(v); } catch { return def; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* storage non disponibile */ } },
+};
+
+// IndexedDB: conserva SOLO il file cifrato (mai la passphrase né i dati in chiaro)
+const idb = {
+  apri() {
+    return new Promise((ok, ko) => {
+      const r = indexedDB.open("referti", 1);
+      r.onupgradeneeded = () => r.result.createObjectStore("file");
+      r.onsuccess = () => ok(r.result);
+      r.onerror = () => ko(r.error);
+    });
+  },
+  async get(k) {
+    try {
+      const db = await this.apri();
+      return await new Promise((ok, ko) => { const r = db.transaction("file").objectStore("file").get(k); r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error); });
+    } catch { return undefined; }
+  },
+  async set(k, v) {
+    try {
+      const db = await this.apri();
+      await new Promise((ok, ko) => { const t = db.transaction("file", "readwrite"); t.objectStore("file").put(v, k); t.oncomplete = ok; t.onerror = () => ko(t.error); });
+    } catch { /* ignora */ }
+  },
+  async del(k) {
+    try {
+      const db = await this.apri();
+      await new Promise((ok) => { const t = db.transaction("file", "readwrite"); t.objectStore("file").delete(k); t.oncomplete = ok; t.onerror = ok; });
+    } catch { /* ignora */ }
+  },
+};
+
+// =====================================================================
+// Decifratura (WebCrypto: PBKDF2-SHA256 + AES-256-GCM)
+// =====================================================================
+const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+async function decifra(busta, passphrase) {
+  if (!busta || busta.formato !== "referti-cifrato") throw new Error("Il file non è un file dati dell'app.");
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(passphrase), "PBKDF2", false, ["deriveKey"]);
+  const chiave = await crypto.subtle.deriveKey(
+    { name: "PBKDF2", hash: "SHA-256", salt: b64(busta.kdf.salt), iterations: busta.kdf.iterazioni },
+    base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+  let chiaro;
+  try {
+    chiaro = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64(busta.cifrario.iv) }, chiave, b64(busta.dati));
+  } catch {
+    throw new Error("Passphrase errata o file danneggiato.");
+  }
+  return JSON.parse(new TextDecoder().decode(chiaro));
+}
+
+// =====================================================================
+// Etichette e raggruppamento analiti
+// =====================================================================
+const TIPI = {
+  esame: "Esami",
+  visita: "Visite",
+  dimissione: "Ricoveri / dimissioni",
+  pronto_soccorso: "Pronto soccorso",
+  vaccinazione: "Vaccinazioni",
+};
+const TIPO_SING = { esame: "Esame", visita: "Visita", dimissione: "Dimissione", pronto_soccorso: "Pronto soccorso", vaccinazione: "Vaccinazione" };
+const GRUPPI = [
+  ["Emocromo", ["leucociti", "eritrociti", "emoglobina", "ematocrito", "mcv", "mch", "mchc", "rdw_sd", "rdw_cv", "piastrine", "neutrofili", "neutrofili_perc", "linfociti", "linfociti_perc", "monociti", "monociti_perc", "eosinofili", "eosinofili_perc", "basofili", "basofili_perc"]],
+  ["Infiammazione e immunologia", ["pcr", "ves", "fattore_reumatoide", "anti_ccp"]],
+  ["Funzione renale e acido urico", ["creatinina", "egfr", "urea", "acido_urico", "albumina_urinaria"]],
+  ["Fegato e pancreas", ["ast", "alt", "ggt", "alp", "ldh", "bilirubina_totale", "bilirubina_coniugata", "elastasi_fecale"]],
+  ["Metabolismo e lipidi", ["glucosio", "insulina", "colesterolo_totale", "colesterolo_hdl", "trigliceridi"]],
+  ["Elettroliti e minerali", ["sodio", "potassio", "cloro", "calcio", "magnesio", "pth"]],
+  ["Ferro", ["ferro", "ferritina"]],
+  ["Proteine ed elettroforesi", ["proteine_totali", "ef_albumina", "ef_alfa1_globuline", "ef_alfa2_globuline", "ef_beta1_globuline", "ef_beta2_globuline", "ef_gamma_globuline", "ef_rapporto_ag"]],
+  ["Coagulazione", ["pt_inr", "pt_ratio", "aptt_tempo", "aptt_ratio"]],
+  ["Marcatori", ["cea", "ca19_9", "afp"]],
+  ["Sierologia", ["anti_hbs"]],
+  ["Feci", ["calprotectina_fecale"]],
+  ["Parametri vitali", ["pa_sistolica", "pa_diastolica", "frequenza_cardiaca", "temperatura", "saturazione_o2", "gcs"]],
+  ["Emogas", ["po2_venosa"]],
+];
+function gruppoDi(id) {
+  if (id.startsWith("urine_")) return "Urine";
+  for (const [g, ids] of GRUPPI) if (ids.includes(id)) return g;
+  return "Altri";
+}
+const ORDINE_GRUPPI = [...GRUPPI.map((g) => g[0]), "Urine", "Altri"];
+function ordineAnalita(id) {
+  for (const [, ids] of GRUPPI) { const i = ids.indexOf(id); if (i >= 0) return i; }
+  return 999;
+}
+
+// =====================================================================
+// Stato
+// =====================================================================
+let DATI = null;          // dati decifrati (solo in memoria)
+let VALORI = [];          // valori piatti con riferimento al documento
+let bustaCorrente = null; // file cifrato caricato
+const selezionePDF = new Set();
+const FILTRO_DEFAULT = { periodo: "tutto", da: "", a: "", valori: "tutti", tipi: Object.keys(TIPI), analitiModo: "tutti", analiti: [] };
+let filtro = { ...FILTRO_DEFAULT, ...store.get("filtro", {}) };
+
+const nomeAnalita = (id) => DATI?.dizionario?.[id]?.descrizione || id;
+const etichettaConUnita = (id, u) => { const n = nomeAnalita(id); return !u || n.includes(`(${u})`) ? n : `${n} (${u})`; };
+const titoloDoc = (d) => {
+  const slug = d.id.replace(/^\d{4}(-\d{2}-\d{2})?_[a-z_]+?_/, "").replace(/^(esame|visita|dimissione|vaccinazione|pronto-soccorso)_/, "");
+  const t = slug.replace(/-/g, " ");
+  return t.charAt(0).toUpperCase() + t.slice(1);
+};
+const eLab = (d) => d.tipo === "esame" && (d.valori.length > 0 || ["ematochimici", "feci"].includes(d.categoria));
+
+function preparaDati(dati) {
+  DATI = dati;
+  VALORI = [];
+  for (const d of dati.documenti) for (const v of d.valori) VALORI.push({ ...v, data: d.data, doc: d.id });
+  VALORI.sort((a, b) => (a.data < b.data ? -1 : a.data > b.data ? 1 : 0));
+}
+
+// =====================================================================
+// Filtri
+// =====================================================================
+function intervallo() {
+  const oggi = oggiISO();
+  if (filtro.periodo === "12m") return [sottraiMesi(oggi, 12), oggi];
+  if (filtro.periodo === "24m") return [sottraiMesi(oggi, 24), oggi];
+  if (filtro.periodo === "custom") return [filtro.da || "0000-01-01", filtro.a || "9999-12-31"];
+  return ["0000-01-01", "9999-12-31"];
+}
+const nelPeriodo = (iso) => { const [da, a] = intervallo(); return iso && iso >= da && iso <= a; };
+const analitaAmmesso = (id) => filtro.analitiModo === "tutti" || filtro.analiti.includes(id);
+const fuori = (v) => v.flag === "H" || v.flag === "L";
+
+function valoriDoc(d) {
+  return d.valori.filter((v) => analitaAmmesso(v.analita) && (filtro.valori === "tutti" || fuori(v)));
+}
+function documentiFiltrati() {
+  return DATI.documenti.filter((d) => {
+    if (!nelPeriodo(d.data) || !filtro.tipi.includes(d.tipo)) return false;
+    if (eLab(d)) {
+      const vs = valoriDoc(d);
+      if (filtro.valori === "fuori" || filtro.analitiModo === "scelti") return vs.length > 0;
+    }
+    return true;
+  }).sort((a, b) => (a.data < b.data ? 1 : -1));
+}
+function serieFiltrate() {
+  // { analita: [valori nel periodo] } ; con "solo fuori range" tiene gli analiti con almeno un valore fuori, ma con tutti i punti
+  const per = {};
+  for (const v of VALORI) {
+    if (!nelPeriodo(v.data) || !analitaAmmesso(v.analita) || v.num == null) continue;
+    (per[v.analita] ||= []).push(v);
+  }
+  if (filtro.valori === "fuori") for (const k of Object.keys(per)) if (!per[k].some(fuori)) delete per[k];
+  return per;
+}
+function descriviFiltro() {
+  const p = { "12m": "ultimi 12 mesi", "24m": "ultimi 24 mesi", tutto: "tutta la storia", custom: `dal ${fmtData(filtro.da) || "inizio"} al ${filtro.a ? fmtData(filtro.a) : "oggi"}` }[filtro.periodo];
+  const v = filtro.valori === "fuori" ? "solo valori fuori range" : "tutti i valori";
+  const t = filtro.tipi.length === Object.keys(TIPI).length ? "tutti i tipi di documento" : filtro.tipi.map((x) => TIPI[x].toLowerCase()).join(", ");
+  const a = filtro.analitiModo === "tutti" ? "tutti gli analiti" : `${filtro.analiti.length} analiti scelti`;
+  return `Periodo: ${p} · ${v} · ${t} · ${a}`;
+}
+
+// =====================================================================
+// UI filtri
+// =====================================================================
+function salvaFiltro() { store.set("filtro", filtro); }
+function aggiornaUIFiltri() {
+  $$("#opz-periodo button").forEach((b) => b.classList.toggle("sel", b.dataset.periodo === filtro.periodo));
+  $("#riga-date").hidden = filtro.periodo !== "custom";
+  $("#f-da").value = filtro.da; $("#f-a").value = filtro.a;
+  $$("#opz-valori button").forEach((b) => b.classList.toggle("sel", b.dataset.valori === filtro.valori));
+  $$("#opz-tipi input").forEach((c) => (c.checked = filtro.tipi.includes(c.value)));
+  $$("#opz-analiti-modo button").forEach((b) => b.classList.toggle("sel", b.dataset.analiti === filtro.analitiModo));
+  $("#scelta-analiti").hidden = filtro.analitiModo !== "scelti";
+  $$("#scelta-analiti input[data-analita]").forEach((c) => (c.checked = filtro.analiti.includes(c.dataset.analita)));
+  $("#riassunto-filtri").textContent = descriviFiltro();
+}
+function costruisciUIFiltri() {
+  $("#opz-tipi").innerHTML = Object.entries(TIPI).map(([k, l]) => `<label class="check"><input type="checkbox" value="${k}"> ${esc(l)}</label>`).join("");
+  const presenti = [...new Set(VALORI.map((v) => v.analita))];
+  const perGruppo = {};
+  for (const id of presenti) (perGruppo[gruppoDi(id)] ||= []).push(id);
+  $("#scelta-analiti").innerHTML = ORDINE_GRUPPI.filter((g) => perGruppo[g]).map((g) => `
+    <h4><span>${esc(g)}</span><button class="link" data-gruppo="${esc(g)}">tutti</button></h4>
+    ${perGruppo[g].sort((a, b) => ordineAnalita(a) - ordineAnalita(b)).map((id) => `<label class="check"><input type="checkbox" data-analita="${esc(id)}"> ${esc(nomeAnalita(id))}</label>`).join("")}
+  `).join("");
+  aggiornaPreset();
+}
+function aggiornaPreset() {
+  const p = store.get("preset", {});
+  $("#sel-preset").innerHTML = `<option value="">—</option>` + Object.keys(p).sort().map((n) => `<option>${esc(n)}</option>`).join("");
+}
+function applicaFiltri() { salvaFiltro(); aggiornaUIFiltri(); renderVista(); }
+
+function collegaFiltri() {
+  $("#btn-filtri").addEventListener("click", () => {
+    const c = $("#filtri-corpo"); c.hidden = !c.hidden; $("#btn-filtri").setAttribute("aria-expanded", String(!c.hidden));
+  });
+  $("#opz-periodo").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; filtro.periodo = b.dataset.periodo; applicaFiltri(); });
+  $("#f-da").addEventListener("change", (e) => { filtro.da = e.target.value; applicaFiltri(); });
+  $("#f-a").addEventListener("change", (e) => { filtro.a = e.target.value; applicaFiltri(); });
+  $("#opz-valori").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; filtro.valori = b.dataset.valori; applicaFiltri(); });
+  $("#opz-tipi").addEventListener("change", () => { filtro.tipi = $$("#opz-tipi input:checked").map((c) => c.value); applicaFiltri(); });
+  $("#opz-analiti-modo").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; filtro.analitiModo = b.dataset.analiti; applicaFiltri(); });
+  $("#scelta-analiti").addEventListener("change", () => { filtro.analiti = $$("#scelta-analiti input[data-analita]:checked").map((c) => c.dataset.analita); applicaFiltri(); });
+  $("#scelta-analiti").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-gruppo]"); if (!b) return;
+    e.preventDefault();
+    const ids = $$("input[data-analita]", b.closest("h4").parentElement).filter((c) => gruppoDi(c.dataset.analita) === b.dataset.gruppo).map((c) => c.dataset.analita);
+    const tutti = ids.every((id) => filtro.analiti.includes(id));
+    filtro.analiti = tutti ? filtro.analiti.filter((x) => !ids.includes(x)) : [...new Set([...filtro.analiti, ...ids])];
+    applicaFiltri();
+  });
+  $("#btn-preset-salva").addEventListener("click", () => {
+    const nome = prompt("Nome del filtro (es. Ultimo anno fuori range):");
+    if (!nome) return;
+    const p = store.get("preset", {}); p[nome.trim()] = { ...filtro }; store.set("preset", p); aggiornaPreset(); $("#sel-preset").value = nome.trim();
+  });
+  $("#btn-preset-applica").addEventListener("click", () => {
+    const n = $("#sel-preset").value; const p = store.get("preset", {});
+    if (n && p[n]) { filtro = { ...FILTRO_DEFAULT, ...p[n] }; applicaFiltri(); }
+  });
+  $("#btn-preset-elimina").addEventListener("click", () => {
+    const n = $("#sel-preset").value; if (!n) return;
+    const p = store.get("preset", {}); delete p[n]; store.set("preset", p); aggiornaPreset();
+  });
+}
+
+// =====================================================================
+// Rendering: blocchi riutilizzabili (schermo e stampa)
+// =====================================================================
+function tabellaValori(valori, conDoc = false) {
+  if (!valori.length) return "";
+  return `<div class="tab-scroll"><table class="tab"><thead><tr>${conDoc ? "<th>Data</th>" : ""}<th>Analita</th><th>Valore</th><th>Unità</th><th>Riferimento</th><th></th></tr></thead><tbody>
+    ${valori.map((v) => `<tr class="${fuori(v) ? "fuori-" + v.flag : ""}">${conDoc ? `<td class="num">${fmtData(v.data)}</td>` : ""}
+      <td>${esc(nomeAnalita(v.analita))}<br><span class="nota">${esc(v.nome_originale)}</span></td>
+      <td class="num">${esc(fmtNum(v.valore)) || "—"}</td><td>${esc(v.unita)}</td><td class="num">${esc(rifTesto(v))}</td>
+      <td>${fuori(v) ? `<span class="badge ${v.flag === "H" ? "alto" : "basso"}">${v.flag === "H" ? "alto" : "basso"}${v.flag_calcolato ? "*" : ""}</span>` : ""}</td></tr>`).join("")}
+  </tbody></table></div>`;
+}
+function rifTesto(v, punto = false) {
+  const f = punto ? (n) => String(n) : fmtNum;
+  if (v.rif_min != null && v.rif_max != null) return `${f(v.rif_min)} – ${f(v.rif_max)}`;
+  if (v.rif_max != null) return `< ${f(v.rif_max)}`;
+  if (v.rif_min != null) return `> ${f(v.rif_min)}`;
+  return v.rif_testo || "";
+}
+function tabellaGenerica(colonne, righe) {
+  return `<div class="tab-scroll"><table class="tab"><thead><tr>${colonne.map((c) => `<th>${esc(c.replace(/_/g, " "))}</th>`).join("")}</tr></thead><tbody>
+    ${righe.map((r) => `<tr>${colonne.map((c) => `<td>${esc(r[c] ?? "")}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+}
+function blocchiStrutturati(d, valoriMostrati) {
+  let h = "";
+  if (valoriMostrati.length) h += `<h3>Valori${filtro.valori === "fuori" ? " fuori range" : ""}</h3>` + tabellaValori(valoriMostrati);
+  if (d.qualitativi.length) h += `<h3>Risultati qualitativi</h3>` + tabellaGenerica(["esame", "esito", "riferimento"], d.qualitativi);
+  if (d.vaccinazioni.length) h += `<h3>Vaccinazioni</h3>` + tabellaGenerica(Object.keys(d.vaccinazioni[0]), d.vaccinazioni);
+  if (d.controlli.length) h += `<h3>Controlli indicati</h3>` + tabellaGenerica(["controllo", "indicazione", "data_prevista"], d.controlli.map((c) => ({ ...c, data_prevista: c.data_prevista ? fmtData(c.data_prevista) : "" })));
+  if (d.citati.length) h += `<h3>Valori citati (fonte secondaria, non nei grafici)</h3>` + tabellaGenerica(["data_citata", "analita", "valore", "unita", "nome_originale"], d.citati);
+  return h;
+}
+const TITOLI_STRUTTURATI = /^(valori|risultati qualitativi|vaccinazioni|controlli indicati|valori citati|parametri)/i;
+function sezioniTesto(d, soloChiave = false) {
+  const chiave = /^(diagnosi|esito|conclusioni|referto|terapia|esame|motivo|notizie cliniche|interventi)/i;
+  const s = d.sezioni;
+  let h = "";
+  s.forEach((sez, i) => {
+    if (TITOLI_STRUTTURATI.test(sez.titolo)) return;
+    const haFigli = sez.livello === 2 && s[i + 1] && s[i + 1].livello === 3;
+    if (!sez.testo && !sez.tabelle.length && !haFigli) return;
+    if (soloChiave && sez.livello === 2 && !haFigli && !chiave.test(sez.titolo)) return;
+    if (soloChiave && sez.livello === 3 && !chiave.test(sez.titolo)) return;
+    h += `<${sez.livello === 2 ? "h3" : "h4"}>${esc(sez.titolo)}</${sez.livello === 2 ? "h3" : "h4"}>`;
+    if (sez.testo) h += `<p>${esc(sez.testo.replace(/\*\*/g, ""))}</p>`;
+    for (const t of sez.tabelle) h += tabellaGenerica(t.colonne, t.righe);
+  });
+  return h;
+}
+
+// =====================================================================
+// Vista: Documenti
+// =====================================================================
+function renderDocumenti() {
+  const docs = documentiFiltrati();
+  const el = $("#vista-documenti");
+  if (!docs.length) { el.innerHTML = `<p class="vuoto">Nessun documento con i filtri attuali.</p>`; return; }
+  el.innerHTML = `
+    <div class="azioni-lista">
+      <span class="info">${docs.length} documenti · selezionati per PDF: <strong id="n-sel">${selezionePDF.size}</strong></span>
+      <button class="piccolo" id="btn-sel-nessuno">Deseleziona tutti</button>
+    </div>
+    ${docs.map((d) => {
+      const vs = valoriDoc(d);
+      const nf = d.valori.filter(fuori).length;
+      const sotto = eLab(d)
+        ? `${d.valori.length} valori${nf ? ` · <span class="badge alto">${nf} fuori range</span>` : ""}${d.qualitativi.length ? ` · ${d.qualitativi.length} qualitativi` : ""}`
+        : esc(d.diagnosi[0] || d.struttura || "");
+      return `<details class="scheda-doc" data-id="${esc(d.id)}">
+        <summary>
+          <span class="doc-data">${fmtData(d.data)}</span>
+          <span class="doc-titolo"><span class="tipo-esame">${esc(TIPO_SING[d.tipo] || d.tipo)}</span> · ${esc(titoloDoc(d))}${d.verificato ? "" : ` <span class="badge avviso">non verificato</span>`}</span>
+          <label class="sel-pdf" title="Includi nel PDF"><input type="checkbox" data-sel="${esc(d.id)}" ${selezionePDF.has(d.id) ? "checked" : ""}> PDF</label>
+          <span class="doc-sotto">${sotto}</span>
+        </summary>
+        <div class="doc-corpo">
+          <p class="nota">${esc(d.struttura)}${d.provenienza ? " · " + esc(d.provenienza) : ""}<br>Fonte: ${esc((d.fonte || []).join(", "))}</p>
+          ${blocchiStrutturati(d, vs)}
+          ${sezioniTesto(d)}
+        </div>
+      </details>`;
+    }).join("")}`;
+  el.onclick = (e) => {
+    if (e.target.matches("input[data-sel]")) {
+      e.stopPropagation();
+      const id = e.target.dataset.sel;
+      e.target.checked ? selezionePDF.add(id) : selezionePDF.delete(id);
+      $("#n-sel").textContent = selezionePDF.size;
+    } else if (e.target.closest(".sel-pdf")) {
+      e.stopPropagation();
+    } else if (e.target.id === "btn-sel-nessuno") {
+      selezionePDF.clear(); renderDocumenti();
+    }
+  };
+}
+
+// =====================================================================
+// Grafici SVG
+// =====================================================================
+function grafico(punti, opz = {}) {
+  const W = opz.w || Math.max(320, Math.min(640, window.innerWidth - 56)), H = opz.h || Math.round(W * 0.34), ml = 44, mr = 12, mt = 10, mb = 26;
+  const xs = punti.map((p) => Date.parse(p.data));
+  let x0 = Math.min(...xs), x1 = Math.max(...xs);
+  if (x0 === x1) { x0 -= 30 * 86400000; x1 += 30 * 86400000; }
+  const ult = punti[punti.length - 1];
+  const rmin = ult.rif_min, rmax = ult.rif_max;
+  const ys = punti.map((p) => p.num).concat([rmin, rmax].filter((v) => v != null));
+  let y0 = Math.min(...ys), y1 = Math.max(...ys);
+  if (y0 === y1) { y0 -= Math.abs(y0) * 0.1 || 1; y1 += Math.abs(y1) * 0.1 || 1; }
+  const pad = (y1 - y0) * 0.12; y0 -= pad; y1 += pad;
+  if (y0 < 0 && Math.min(...punti.map((p) => p.num)) >= 0) y0 = Math.max(y0, 0 - pad * 0.3);
+  const X = (t) => ml + ((t - x0) / (x1 - x0)) * (W - ml - mr);
+  const Y = (v) => mt + (1 - (v - y0) / (y1 - y0)) * (H - mt - mb);
+  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(opz.titolo || "")}">`;
+  if (rmin != null || rmax != null) {
+    const top = Y(rmax != null ? rmax : y1), bot = Y(rmin != null ? rmin : y0);
+    s += `<rect class="banda" x="${ml}" y="${Math.min(top, bot)}" width="${W - ml - mr}" height="${Math.abs(bot - top)}"/>`;
+    if (rmin != null) s += `<line class="limite" x1="${ml}" x2="${W - mr}" y1="${Y(rmin)}" y2="${Y(rmin)}"/>`;
+    if (rmax != null) s += `<line class="limite" x1="${ml}" x2="${W - mr}" y1="${Y(rmax)}" y2="${Y(rmax)}"/>`;
+  }
+  // assi e tacche
+  s += `<line class="asse" x1="${ml}" x2="${W - mr}" y1="${H - mb}" y2="${H - mb}"/>`;
+  for (let i = 0; i <= 3; i++) {
+    const v = y0 + ((y1 - y0) * i) / 3;
+    const r = Math.abs(y1 - y0) < 2 ? v.toFixed(2) : Math.abs(y1 - y0) < 20 ? v.toFixed(1) : Math.round(v);
+    s += `<text class="etic" x="${ml - 6}" y="${Y(v) + 4}" text-anchor="end">${fmtNum(r)}</text>`;
+  }
+  const anni = new Set();
+  const d0 = new Date(x0), d1 = new Date(x1);
+  for (let y = d0.getUTCFullYear(); y <= d1.getUTCFullYear() + 1; y++) {
+    const t = Date.UTC(y, 0, 1);
+    if (t >= x0 && t <= x1) anni.add(t);
+  }
+  const usaAnni = anni.size >= 1 && (x1 - x0) > 300 * 86400000;
+  if (!usaAnni) anni.clear();
+  const etichetteX = usaAnni
+    ? [...anni].map((t) => [t, String(new Date(t).getUTCFullYear())])
+    : [[x0, fmtDataBreve(new Date(x0).toISOString().slice(0, 10))], [x1, fmtDataBreve(new Date(x1).toISOString().slice(0, 10))]];
+  etichetteX.forEach(([t, l], i) => {
+    const ancora = etichetteX.length === 2 && !anni.size ? (i === 0 ? "start" : "end") : "middle";
+    const x = ancora === "start" ? Math.max(X(t), ml) : ancora === "end" ? Math.min(X(t), W - mr) : X(t);
+    s += `<text class="etic" x="${x}" y="${H - 8}" text-anchor="${ancora}">${l}</text>`;
+  });
+  if (punti.length > 1) s += `<polyline class="linea" points="${punti.map((p) => `${X(Date.parse(p.data)).toFixed(1)},${Y(p.num).toFixed(1)}`).join(" ")}"/>`;
+  for (const p of punti) {
+    const cls = `punto ${fuori(p) ? p.flag : ""} ${p.qualificatore ? "qual" : ""}`;
+    s += `<circle class="${cls}" cx="${X(Date.parse(p.data)).toFixed(1)}" cy="${Y(p.num).toFixed(1)}" r="${fuori(p) ? 5 : 4}"><title>${fmtData(p.data)}: ${esc(p.valore)} ${esc(p.unita)}${fuori(p) ? (p.flag === "H" ? " (alto)" : " (basso)") : ""}</title></circle>`;
+  }
+  return s + "</svg>";
+}
+function graficiPerAnalita(serie) {
+  // separa per unità di misura: mai mescolare unità diverse nello stesso grafico
+  const out = [];
+  for (const [id, vs] of Object.entries(serie)) {
+    const perUnita = {};
+    for (const v of vs) (perUnita[v.unita || "(senza unità)"] ||= []).push(v);
+    const unita = Object.keys(perUnita);
+    for (const u of unita) out.push({ id, unita: u, punti: perUnita[u], avvisoUnita: unita.length > 1 ? unita : null });
+  }
+  out.sort((a, b) => ORDINE_GRUPPI.indexOf(gruppoDi(a.id)) - ORDINE_GRUPPI.indexOf(gruppoDi(b.id)) || ordineAnalita(a.id) - ordineAnalita(b.id) || a.id.localeCompare(b.id));
+  return out;
+}
+function rangeVariabile(punti) {
+  const k = new Set(punti.map((p) => `${p.rif_min}|${p.rif_max}`));
+  return k.size > 1;
+}
+
+// =====================================================================
+// Vista: Andamenti
+// =====================================================================
+function renderAndamenti() {
+  const el = $("#vista-andamenti");
+  const graf = graficiPerAnalita(serieFiltrate());
+  if (!graf.length) { el.innerHTML = `<p class="vuoto">Nessun valore con i filtri attuali.</p>`; return; }
+  let h = filtro.valori === "fuori" ? `<p class="info">Sono mostrati gli analiti con almeno un valore fuori range nel periodo, con tutti i loro punti.</p>` : "";
+  let gruppo = null;
+  for (const g of graf) {
+    const gr = gruppoDi(g.id);
+    if (gr !== gruppo) { if (gruppo) h += `</div>`; h += `<div class="gruppo-analiti"><h2>${esc(gr)}</h2>`; gruppo = gr; }
+    const ult = g.punti[g.punti.length - 1];
+    h += `<div class="grafico-box">
+      <div class="grafico-testa"><span class="nome">${esc(etichettaConUnita(g.id, g.unita))}</span>
+        <span class="ultimo">ultimo: <strong>${esc(fmtNum(ult.valore))}</strong> il ${fmtData(ult.data)} ${fuori(ult) ? `<span class="badge ${ult.flag === "H" ? "alto" : "basso"}">${ult.flag === "H" ? "alto" : "basso"}</span>` : ""} · rif. ${esc(rifTesto(ult)) || "—"}</span></div>
+      ${g.avvisoUnita ? `<div class="avviso-box">Unità diverse per questo analita (${g.avvisoUnita.map(esc).join(", ")}): mostrate in grafici separati.</div>` : ""}
+      ${rangeVariabile(g.punti) ? `<p class="nota">Il range di riferimento è cambiato nel tempo: la banda mostra quello dell'ultimo referto.</p>` : ""}
+      ${grafico(g.punti, { titolo: nomeAnalita(g.id) })}
+      <details><summary>Valori (${g.punti.length})</summary>${tabellaValori([...g.punti].reverse(), true)}</details>
+    </div>`;
+  }
+  el.innerHTML = h + "</div>";
+}
+
+// =====================================================================
+// Promemoria (calcolato dai dati, indipendente dai filtri)
+// =====================================================================
+function calcolaPromemoria() {
+  const oggi = oggiISO();
+  const perAnalita = {};
+  for (const v of VALORI) if (v.num != null) (perAnalita[`${v.analita}|${v.unita}`] ||= []).push(v);
+  const fuoriUltimo = [], tendenze = [];
+  for (const vs of Object.values(perAnalita)) {
+    const ult = vs[vs.length - 1];
+    if (fuori(ult)) {
+      let n = 0;
+      for (let i = vs.length - 1; i >= 0 && fuori(vs[i]) && vs[i].flag === ult.flag; i--) n++;
+      fuoriUltimo.push({ v: ult, consecutivi: n, totale: vs.length });
+    }
+    if (vs.length >= 3) {
+      const [a, b, c] = vs.slice(-3);
+      if (!a.qualificatore && !b.qualificatore && !c.qualificatore) {
+        const su = a.num < b.num && b.num < c.num, giu = a.num > b.num && b.num > c.num;
+        const ampiezza = c.rif_min != null && c.rif_max != null ? c.rif_max - c.rif_min : null;
+        const delta = ampiezza ? Math.abs(c.num - a.num) / ampiezza : Math.abs(c.num - a.num) / (Math.abs(a.num) || 1);
+        if ((su || giu) && delta >= 0.15) tendenze.push({ v: c, verso: su ? "in aumento" : "in diminuzione", punti: [a, b, c] });
+      }
+    }
+  }
+  fuoriUltimo.sort((a, b) => b.v.data.localeCompare(a.v.data));
+  tendenze.sort((a, b) => b.v.data.localeCompare(a.v.data));
+  const controlli = [];
+  for (const d of DATI.documenti) for (const c of d.controlli) {
+    let stato = "senza data";
+    if (c.eseguito_il || /eseguit|fatto/i.test(c.stato)) stato = "eseguito";
+    else if (c.scadenza && c.scadenza < oggi) stato = "data superata";
+    else if (c.data_prevista && giorniTra(oggi, c.data_prevista) <= 30) stato = "a breve";
+    else if (c.data_prevista) stato = "previsto";
+    const riferimento = c.scadenza || d.data || "";
+    const vecchio = stato !== "a breve" && stato !== "previsto" && riferimento && giorniTra(riferimento, oggi) > 365;
+    controlli.push({ ...c, doc: d, statoCalc: stato, vecchio });
+  }
+  const ordStato = { "a breve": 0, "data superata": 1, previsto: 2, "senza data": 3, eseguito: 4 };
+  controlli.sort((a, b) => ordStato[a.statoCalc] - ordStato[b.statoCalc] || (b.doc.data || "").localeCompare(a.doc.data || ""));
+  const avvisi = [];
+  const q = DATI.quadro || {};
+  if (!q.aggiornato) avvisi.push("Il quadro farmaci/allergie non ha una data di aggiornamento.");
+  else if (giorniTra(q.aggiornato, oggi) > 90) avvisi.push(`Il quadro farmaci/allergie non viene aggiornato dal ${fmtData(q.aggiornato)} (più di 3 mesi).`);
+  const nonVer = DATI.documenti.filter((d) => !d.verificato);
+  if (nonVer.length) avvisi.push(`${nonVer.length} documenti non ancora verificati.`);
+  return { fuoriUltimo, tendenze, controlli, avvisi };
+}
+function listaControlli(cs) {
+  if (!cs.length) return `<p class="vuoto">Nessuno.</p>`;
+  const cls = { "data superata": "avviso", "a breve": "alto", eseguito: "ok" };
+  return `<ul class="lista-semplice">${cs.map((c) => `<li><strong>${esc(c.controllo)}</strong> <span class="badge ${cls[c.statoCalc] || ""}">${esc(c.statoCalc)}</span>
+    <div class="meta">${esc(c.indicazione)}${c.data_prevista ? ` · prevista ${fmtData(c.data_prevista)}${c.scadenza !== c.data_prevista ? `–${fmtData(c.scadenza)}` : ""}` : ""} · da: ${esc(TIPO_SING[c.doc.tipo])} del ${fmtData(c.doc.data)} (${esc(titoloDoc(c.doc))})</div></li>`).join("")}</ul>`;
+}
+function renderPromemoria() {
+  const p = calcolaPromemoria();
+  const el = $("#vista-promemoria");
+  const li = (x) => `<li>${x}</li>`;
+  el.innerHTML = `
+    <p class="info">Calcolato su tutti i dati, indipendentemente dai filtri. Nessuna interpretazione clinica: solo confronti con i range dei referti e date indicate nei documenti.</p>
+    ${p.avvisi.map((a) => `<div class="avviso-box">${esc(a)}</div>`).join("")}
+    <h2>Fuori range all'ultima misura</h2>
+    ${p.fuoriUltimo.length ? `<ul class="lista-semplice">${p.fuoriUltimo.map(({ v, consecutivi, totale }) => li(
+      `<strong>${esc(nomeAnalita(v.analita))}</strong>: ${esc(fmtNum(v.valore))} ${esc(v.unita)} <span class="badge ${v.flag === "H" ? "alto" : "basso"}">${v.flag === "H" ? "alto" : "basso"}</span>
+       <div class="meta">${fmtData(v.data)} · rif. ${esc(rifTesto(v))} · ${consecutivi > 1 ? `${consecutivi} misure consecutive fuori range` : "prima misura fuori range dopo valori nella norma"} (su ${totale})</div>`)).join("")}</ul>` : `<p class="vuoto">Nessuno.</p>`}
+    <h2>Tendenze nelle ultime 3 misure</h2>
+    ${p.tendenze.length ? `<ul class="lista-semplice">${p.tendenze.map(({ v, verso, punti }) => li(
+      `<strong>${esc(nomeAnalita(v.analita))}</strong> ${verso}: ${punti.map((x) => `${esc(fmtNum(x.valore))} (${fmtDataBreve(x.data)})`).join(" → ")} ${esc(v.unita)}
+       <div class="meta">rif. ${esc(rifTesto(v)) || "—"}${fuori(v) ? " · ultimo valore fuori range" : " · ultimo valore nel range"}</div>`)).join("")}</ul>` : `<p class="vuoto">Nessuna.</p>`}
+    <h2>Controlli indicati nei documenti</h2>
+    <p class="nota">La data prevista è calcolata dalla data del documento. "Data superata" non significa "non fatto": l'app non lo sa. Puoi indicarlo nel file .md aggiungendo le colonne <code>stato</code> o <code>eseguito_il</code> alla tabella dei controlli.</p>
+    ${p.controlli.length ? listaControlli(p.controlli.filter((c) => !c.vecchio)) + (p.controlli.some((c) => c.vecchio) ? `<details><summary class="info">Controlli con data o documento di oltre un anno fa (${p.controlli.filter((c) => c.vecchio).length})</summary>${listaControlli(p.controlli.filter((c) => c.vecchio))}</details>` : "") : `<p class="vuoto">Nessuno.</p>`}
+  `;
+}
+
+// =====================================================================
+// Sintesi: pacchetto da incollare in Claude (opzione B)
+// =====================================================================
+const PROMPT_SINTESI = `Sei un assistente che aiuta un paziente a preparare il confronto con il proprio medico. Qui sotto trovi i dati sanitari del paziente, trascritti da referti originali e verificati da lui.
+
+Scrivi in italiano una sintesi del quadro clinico DOCUMENTATO, con queste regole:
+1. Ogni affermazione deve citare il documento da cui viene (id e data). Distingui sempre ciò che è scritto nei referti da eventuali tue inferenze, e segnala queste ultime come tali.
+2. Struttura: (a) quadro sintetico; (b) valori fuori range e tendenze, con date; (c) diagnosi riportate e loro evoluzione nei documenti; (d) controlli indicati nei documenti e loro stato apparente; (e) domande da portare al medico; (f) limiti di questa sintesi.
+3. Le indicazioni devono essere formulate come punti da discutere con il medico. Non formulare diagnosi, non proporre terapie né modifiche ai farmaci.
+4. Nella sezione limiti indica cosa manca (es. esame obiettivo attuale, sintomi attuali, documenti citati ma non disponibili, valori citati non confermati da referto originale) e quindi cosa la sintesi non può valutare.
+5. Non dare per scontato che un controllo sia stato o non sia stato eseguito: se non c'è un documento, dillo.
+6. Se trovi incongruenze tra documenti (es. allergie, valori citati diversi dagli originali), segnalale.`;
+
+function costruisciPacchetto(usaFiltri) {
+  const docs = usaFiltri ? documentiFiltrati().slice().reverse() : DATI.documenti;
+  const ids = new Set(docs.map((d) => d.id));
+  const q = DATI.quadro || {};
+  const righe = [];
+  righe.push(PROMPT_SINTESI, "", "=== DATI ===", `Data del pacchetto: ${fmtData(oggiISO())}`);
+  if (q.paziente) righe.push(`Paziente: ${q.paziente}`);
+  righe.push(usaFiltri ? `Ambito: ${descriviFiltro()}` : "Ambito: tutti i documenti disponibili");
+  righe.push("", `--- Quadro attuale (aggiornato: ${q.aggiornato ? fmtData(q.aggiornato) : "data non indicata"}) ---`);
+  const tabTxt = (rs) => rs.length ? rs.map((r) => "- " + Object.entries(r).filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`).join("; ")).join("\n") : "- (nessuno indicato)";
+  righe.push("Farmaci in uso:", tabTxt(q.farmaci_in_uso || []), "Farmaci sospesi:", tabTxt(q.farmaci_sospesi || []), "Allergie e intolleranze:", tabTxt(q.allergie || []));
+  righe.push("", "--- Diagnosi riportate nei documenti ---");
+  for (const d of docs) for (const dg of d.diagnosi) righe.push(`- ${fmtData(d.data)} [${d.id}]: ${dg}`);
+  righe.push("", "--- Valori di laboratorio e parametri (serie storiche; H=alto, L=basso secondo il range del referto) ---");
+  const per = {};
+  for (const v of VALORI) if (ids.has(v.doc) && v.num != null) (per[`${v.analita}|${v.unita}`] ||= []).push(v);
+  for (const k of Object.keys(per).sort((a, b) => ORDINE_GRUPPI.indexOf(gruppoDi(a.split("|")[0])) - ORDINE_GRUPPI.indexOf(gruppoDi(b.split("|")[0])) || ordineAnalita(a.split("|")[0]) - ordineAnalita(b.split("|")[0]))) {
+    const vs = per[k]; const [id, u] = k.split("|");
+    righe.push(`${nomeAnalita(id)} [${id}] (${u || "senza unità"}): ` + vs.map((v) => `${v.data} ${v.valore}${v.flag ? " " + v.flag : ""} (rif ${rifTesto(v, true) || "n.d."})`).join("; "));
+  }
+  righe.push("", "--- Risultati qualitativi ---");
+  for (const d of docs) for (const r of d.qualitativi) righe.push(`- ${d.data} [${d.id}] ${r.esame}: ${r.esito}${r.riferimento ? ` (rif: ${r.riferimento})` : ""}`);
+  righe.push("", "--- Controlli indicati nei documenti ---");
+  for (const d of docs) for (const c of d.controlli) righe.push(`- [${d.id}] ${c.controllo}: ${c.indicazione}${c.data_prevista ? ` (data prevista calcolata ${c.data_prevista})` : ""}${c.stato || c.eseguito_il ? ` — stato: ${c.stato} ${c.eseguito_il}` : ""}`);
+  righe.push("", "--- Testo di visite, ricoveri, pronto soccorso, imaging ed endoscopie ---");
+  for (const d of docs) {
+    if (eLab(d) && !d.citati.length) continue;
+    righe.push("", `### ${d.id} (${TIPO_SING[d.tipo] || d.tipo}, ${fmtData(d.data)}, ${d.struttura})`);
+    for (const s of d.sezioni) {
+      if (TITOLI_STRUTTURATI.test(s.titolo) && !s.testo) continue;
+      if (s.testo) righe.push(`${s.livello === 3 ? "  " : ""}[${s.titolo}] ${s.testo.replace(/\*\*/g, "").replace(/\n+/g, " / ")}`);
+      for (const t of s.tabelle) for (const r of t.righe) righe.push(`  - ${Object.values(r).filter(Boolean).join(" | ")}`);
+    }
+    if (d.citati.length) righe.push("  [Valori citati, fonte secondaria] " + d.citati.map((c) => `${c.data_citata} ${c.nome_originale || c.analita} ${c.valore}${c.unita ? " " + c.unita : ""}`).join("; "));
+    if (d.vaccinazioni.length) for (const v of d.vaccinazioni) righe.push("  - " + Object.entries(v).filter(([, x]) => x).map(([k, x]) => `${k}: ${x}`).join("; "));
+  }
+  return righe.join("\n");
+}
+function renderSintesi() {
+  const p = calcolaPromemoria();
+  const el = $("#vista-sintesi");
+  el.innerHTML = `
+    <h2>Prepara la sintesi</h2>
+    <p class="info">Genera un testo con istruzioni e dati da incollare in una chat con Claude. L'app non invia nulla: decidi tu se e dove incollarlo.</p>
+    ${p.avvisi.map((a) => `<div class="avviso-box">${esc(a)}</div>`).join("")}
+    <label class="check"><input type="checkbox" id="chk-sintesi-filtri"> Usa i filtri attuali (altrimenti tutti i documenti)</label>
+    <div class="azioni-lista">
+      <button class="primario" id="btn-prepara">Prepara e copia</button>
+      <span class="info" id="esito-copia"></span>
+    </div>
+    <textarea id="testo-sintesi" readonly placeholder="Il testo comparirà qui."></textarea>
+    <p class="nota">Il testo contiene dati sanitari in chiaro. Dopo averlo incollato, svuota gli appunti se usi un dispositivo condiviso.</p>`;
+  $("#btn-prepara").onclick = async () => {
+    const t = costruisciPacchetto($("#chk-sintesi-filtri").checked);
+    const ta = $("#testo-sintesi"); ta.value = t;
+    let ok = false;
+    try { await navigator.clipboard.writeText(t); ok = true; } catch { ta.focus(); ta.select(); try { ok = document.execCommand("copy"); } catch { ok = false; } }
+    $("#esito-copia").textContent = `${t.length.toLocaleString("it-IT")} caratteri · ${ok ? "copiato negli appunti" : "selezionalo e copialo a mano"}`;
+  };
+}
+
+// =====================================================================
+// Stampa / PDF
+// =====================================================================
+function apriStampa() {
+  const n = selezionePDF.size;
+  $("#stampa-info").innerHTML = n
+    ? `Verranno inclusi i <strong>${n} documenti selezionati</strong> (il filtro sui valori resta attivo: ${filtro.valori === "fuori" ? "solo fuori range" : "tutti i valori"}).`
+    : `Verrà incluso ciò che corrisponde ai filtri attuali.<br>${esc(descriviFiltro())}`;
+  const dlg = $("#dlg-stampa");
+  dlg.returnValue = "";
+  dlg.showModal();
+}
+function generaStampa() {
+  const opz = { quadro: $("#s-quadro").checked, diagnosi: $("#s-diagnosi").checked, tabella: $("#s-tabella").checked, grafici: $("#s-grafici").checked, documenti: $("#s-documenti").checked, completo: $("#s-testo-completo").checked };
+  const docs = selezionePDF.size ? DATI.documenti.filter((d) => selezionePDF.has(d.id)) : documentiFiltrati().slice().reverse();
+  const ids = new Set(docs.map((d) => d.id));
+  const date = docs.map((d) => d.data).filter(Boolean).sort();
+  const q = DATI.quadro || {};
+  let h = `<h1>Riepilogo referti</h1>
+    <div class="intest">
+      Generato il ${fmtData(oggiISO())} dal paziente con un'applicazione personale, a partire da trascrizioni dei referti originali verificate dal paziente.<br>
+      <strong>Contenuto:</strong> ${selezionePDF.size ? `${docs.length} documenti selezionati` : esc(descriviFiltro())}${date.length ? ` · documenti dal ${fmtData(date[0])} al ${fmtData(date[date.length - 1])}` : ""}.<br>
+      <span class="avvertenza">I valori fuori range sono quelli segnalati dal laboratorio (o, se non segnalati, calcolati sul range del referto: indicati con *). In caso di dubbio fa fede il referto originale.</span>
+    </div>`;
+  if (opz.quadro) {
+    const t = (rs, cols) => rs && rs.length ? `<table><tr>${cols.map((c) => `<th>${esc(c.replace(/_/g, " "))}</th>`).join("")}</tr>${rs.map((r) => `<tr>${cols.map((c) => `<td>${esc(r[c] || "")}</td>`).join("")}</tr>`).join("")}</table>` : `<p>Nessuno indicato.</p>`;
+    h += `<h2>Farmaci e allergie <span class="avvertenza">(dichiarati dal paziente, aggiornati al ${q.aggiornato ? fmtData(q.aggiornato) : "—"})</span></h2>
+      <h3>Farmaci in uso</h3>${t(q.farmaci_in_uso, ["farmaco", "dosaggio", "frequenza", "dal", "prescritto_da", "note"])}
+      ${q.farmaci_sospesi && q.farmaci_sospesi.length ? `<h3>Farmaci sospesi</h3>${t(q.farmaci_sospesi, ["farmaco", "dosaggio", "dal", "al", "motivo"])}` : ""}
+      <h3>Allergie e intolleranze</h3>${t(q.allergie, ["sostanza", "reazione", "accertata_da", "note"])}`;
+  }
+  if (opz.diagnosi) {
+    const dg = docs.flatMap((d) => d.diagnosi.map((x) => ({ d, x })));
+    if (dg.length) h += `<h2>Diagnosi riportate nei documenti</h2><table><tr><th>Data</th><th>Diagnosi (testo del documento)</th><th>Documento</th></tr>${dg.map(({ d, x }) => `<tr><td>${fmtData(d.data)}</td><td>${esc(x)}</td><td>${esc(TIPO_SING[d.tipo])} · ${esc(titoloDoc(d))}</td></tr>`).join("")}</table>`;
+  }
+  const vals = VALORI.filter((v) => ids.has(v.doc) && analitaAmmesso(v.analita) && v.num != null);
+  const per = {};
+  for (const v of vals) (per[v.analita] ||= []).push(v);
+  if (filtro.valori === "fuori") for (const k of Object.keys(per)) if (!per[k].some(fuori)) delete per[k];
+  const graf = graficiPerAnalita(per);
+  if (opz.tabella && graf.length) {
+    h += `<h2>Valori di laboratorio e parametri</h2>${filtro.valori === "fuori" ? `<p class="avvertenza">Analiti con almeno un valore fuori range nel periodo; per ciascuno sono riportati tutti i valori del periodo.</p>` : ""}`;
+    let gruppo = null;
+    for (const g of graf) {
+      const gr = gruppoDi(g.id);
+      if (gr !== gruppo) { if (gruppo) h += `</table>`; h += `<h3>${esc(gr)}</h3><table><thead><tr><th>Analita</th><th>Unità</th><th>Rif. (ultimo)</th><th>Valori (data: valore)</th></tr></thead>`; gruppo = gr; }
+      const ult = g.punti[g.punti.length - 1];
+      h += `<tr><td>${esc(nomeAnalita(g.id))}</td><td>${esc(g.unita)}</td><td>${esc(rifTesto(ult))}${rangeVariabile(g.punti) ? " (variato)" : ""}</td><td>${g.punti.map((p) => `${fmtDataBreve(p.data)}: ${fuori(p) ? `<b>${esc(fmtNum(p.valore))} ${p.flag}${p.flag_calcolato ? "*" : ""}</b>` : esc(fmtNum(p.valore))}`).join(" · ")}</td></tr>`;
+    }
+    h += `</table>`;
+  }
+  const qual = docs.flatMap((d) => d.qualitativi.map((r) => ({ d, r })));
+  if (opz.tabella && qual.length && filtro.valori === "tutti") h += `<h3>Risultati qualitativi</h3><table><tr><th>Data</th><th>Esame</th><th>Esito</th><th>Riferimento</th></tr>${qual.map(({ d, r }) => `<tr><td>${fmtData(d.data)}</td><td>${esc(r.esame)}</td><td>${esc(r.esito)}</td><td>${esc(r.riferimento)}</td></tr>`).join("")}</table>`;
+  if (opz.grafici && graf.length) {
+    const multi = graf.filter((g) => g.punti.length >= 2);
+    if (multi.length) h += `<h2>Andamenti (analiti con almeno 2 misure)</h2><p class="avvertenza">Banda verde: range di riferimento dell'ultimo referto. Punti vuoti: valori fuori range.</p><div class="grafici">${multi.map((g) => `<div class="graf"><div class="nome">${esc(etichettaConUnita(g.id, g.unita))}</div>${grafico(g.punti, { w: 420, h: 150, titolo: nomeAnalita(g.id) })}</div>`).join("")}</div>`;
+  }
+  if (opz.documenti) {
+    const nonLab = docs.filter((d) => !eLab(d));
+    if (nonLab.length) {
+      h += `<h2>Visite, ricoveri, pronto soccorso, imaging, endoscopie, vaccinazioni</h2>`;
+      for (const d of nonLab) {
+        h += `<div class="doc"><h3>${fmtData(d.data)} · ${esc(TIPO_SING[d.tipo])} · ${esc(titoloDoc(d))}</h3><p class="avvertenza">${esc(d.struttura)}</p>`;
+        if (d.vaccinazioni.length) h += `<table><tr>${Object.keys(d.vaccinazioni[0]).map((c) => `<th>${esc(c.replace(/_/g, " "))}</th>`).join("")}</tr>${d.vaccinazioni.map((r) => `<tr>${Object.values(r).map((x) => `<td>${esc(x)}</td>`).join("")}</tr>`).join("")}</table>`;
+        h += sezioniTesto(d, !opz.completo).replace(/<h3>/g, "<p><b>").replace(/<\/h3>/g, "</b></p>").replace(/<h4>/g, "<p><i>").replace(/<\/h4>/g, "</i></p>").replace(/class="tab-scroll"|class="tab"/g, "");
+        if (d.controlli.length) h += `<p><b>Controlli indicati:</b> ${d.controlli.map((c) => `${esc(c.controllo)} (${esc(c.indicazione)})`).join("; ")}</p>`;
+        h += `</div>`;
+      }
+    }
+  }
+  h += `<div class="piede">Documento di sintesi non clinico preparato dal paziente. Fonti: referti del Fascicolo Sanitario Elettronico e di strutture sanitarie, trascritti e verificati dal paziente.</div>`;
+  $("#stampa").innerHTML = h;
+}
+
+// =====================================================================
+// Navigazione e ciclo di vita
+// =====================================================================
+let vistaAttiva = "documenti";
+function renderVista() {
+  if (!DATI) return;
+  $$(".vista").forEach((v) => (v.hidden = v.id !== `vista-${vistaAttiva}`));
+  $$(".scheda").forEach((s) => s.classList.toggle("attiva", s.dataset.vista === vistaAttiva));
+  $("#filtri").hidden = vistaAttiva === "promemoria";
+  ({ documenti: renderDocumenti, andamenti: renderAndamenti, promemoria: renderPromemoria, sintesi: renderSintesi })[vistaAttiva]();
+}
+function mostraApp() {
+  $("#schermata-sblocco").hidden = true;
+  $("#app").hidden = false;
+  const n = DATI.documenti.length;
+  $("#info-dati").textContent = `${n} documenti · dati del ${fmtData((DATI.generato || "").slice(0, 10))}`;
+  costruisciUIFiltri();
+  aggiornaUIFiltri();
+  renderVista();
+}
+function blocca() {
+  DATI = null; VALORI = []; selezionePDF.clear();
+  $$(".vista").forEach((v) => (v.innerHTML = ""));
+  $("#stampa").innerHTML = "";
+  $("#app").hidden = true;
+  $("#schermata-sblocco").hidden = false;
+  $("#input-passphrase").value = "";
+  preparaSblocco();
+}
+async function preparaSblocco() {
+  const salvato = await idb.get("busta");
+  bustaCorrente = salvato ? salvato.busta : null;
+  $("#sblocco-file-salvato").hidden = !salvato;
+  $("#sblocco-scelta-file").hidden = !!salvato;
+  $("#btn-cambia-file").hidden = !salvato;
+  if (salvato) $("#info-file-salvato").textContent = `${salvato.nome} (caricato il ${fmtData(salvato.quando.slice(0, 10))})`;
+  $("#sblocco-errore").textContent = "";
+}
+async function sblocca() {
+  const err = $("#sblocco-errore");
+  err.textContent = "";
+  const f = $("#input-file").files[0];
+  let nomeFile = null;
+  try {
+    if (f) { bustaCorrente = JSON.parse(await f.text()); nomeFile = f.name; }
+  } catch { err.textContent = "Il file scelto non è leggibile."; return; }
+  if (!bustaCorrente) { err.textContent = "Scegli il file dati."; return; }
+  const pass = $("#input-passphrase").value;
+  if (!pass) { err.textContent = "Inserisci la passphrase."; return; }
+  $("#btn-sblocca").disabled = true; $("#btn-sblocca").textContent = "Decifratura…";
+  try {
+    const dati = await decifra(bustaCorrente, pass);
+    if (nomeFile && $("#chk-ricorda-file").checked) await idb.set("busta", { busta: bustaCorrente, nome: nomeFile, quando: new Date().toISOString() });
+    if (nomeFile && !$("#chk-ricorda-file").checked) await idb.del("busta");
+    $("#input-passphrase").value = "";
+    $("#input-file").value = "";
+    preparaDati(dati);
+    mostraApp();
+  } catch (e) {
+    err.textContent = e.message || "Errore di decifratura.";
+  } finally {
+    $("#btn-sblocca").disabled = false; $("#btn-sblocca").textContent = "Sblocca";
+  }
+}
+
+// Blocco automatico: 15 minuti senza interazione, o 5 minuti con l'app in secondo piano
+const MIN_INATTIVITA = 15, MIN_SFONDO = 5;
+let ultimaAttivita = Date.now(), nascostaDa = null;
+["click", "keydown", "touchstart", "scroll"].forEach((ev) => document.addEventListener(ev, () => (ultimaAttivita = Date.now()), { passive: true }));
+setInterval(() => { if (DATI && Date.now() - ultimaAttivita > MIN_INATTIVITA * 60000) blocca(); }, 30000);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) nascostaDa = Date.now();
+  else if (DATI && nascostaDa && Date.now() - nascostaDa > MIN_SFONDO * 60000) blocca();
+});
+
+function init() {
+  $("#btn-sblocca").addEventListener("click", sblocca);
+  $("#input-passphrase").addEventListener("keydown", (e) => { if (e.key === "Enter") sblocca(); });
+  $("#btn-cambia-file").addEventListener("click", () => { $("#sblocco-scelta-file").hidden = false; $("#sblocco-file-salvato").hidden = true; $("#btn-cambia-file").hidden = true; bustaCorrente = null; });
+  $("#btn-blocca").addEventListener("click", blocca);
+  $$(".scheda").forEach((s) => s.addEventListener("click", () => { vistaAttiva = s.dataset.vista; renderVista(); window.scrollTo(0, 0); }));
+  $("#btn-stampa").addEventListener("click", apriStampa);
+  $("#dlg-stampa").addEventListener("close", () => {
+    if ($("#dlg-stampa").returnValue === "stampa") { generaStampa(); setTimeout(() => window.print(), 50); }
+  });
+  window.addEventListener("afterprint", () => { $("#stampa").innerHTML = ""; });
+  collegaFiltri();
+  preparaSblocco();
+  if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
+}
+document.addEventListener("DOMContentLoaded", init);

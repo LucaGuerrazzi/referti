@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#1f4e5f">
+<title>Referti</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ============ SBLOCCO ============ -->
+<section id="schermata-sblocco" class="sblocco">
+  <div class="sblocco-box">
+    <h1>Referti</h1>
+    <p class="sottotitolo">I dati sono cifrati e restano su questo dispositivo. Nessun dato viene inviato in rete.</p>
+
+    <div id="sblocco-file-salvato" hidden>
+      <p class="info">File dati salvato su questo dispositivo: <strong id="info-file-salvato"></strong></p>
+    </div>
+
+    <div id="sblocco-scelta-file">
+      <label class="campo">
+        <span>File dati (<code>dati_referti.enc</code>)</span>
+        <input type="file" id="input-file" accept=".enc,application/json">
+      </label>
+    </div>
+
+    <label class="campo">
+      <span>Passphrase</span>
+      <input type="password" id="input-passphrase" autocomplete="current-password" spellcheck="false">
+    </label>
+
+    <label class="check"><input type="checkbox" id="chk-ricorda-file" checked> Tieni il file cifrato su questo dispositivo (la passphrase non viene mai salvata)</label>
+
+    <button id="btn-sblocca" class="primario">Sblocca</button>
+    <button id="btn-cambia-file" class="link" hidden>Carica un altro file dati</button>
+    <p id="sblocco-errore" class="errore" role="alert"></p>
+  </div>
+</section>
+
+<!-- ============ APP ============ -->
+<div id="app" hidden>
+  <header class="barra">
+    <div class="barra-titolo">Referti <span id="info-dati" class="info-dati"></span></div>
+    <div class="barra-azioni">
+      <button id="btn-stampa" class="primario piccolo">PDF</button>
+      <button id="btn-blocca" class="piccolo">Blocca</button>
+    </div>
+  </header>
+
+  <nav class="schede" role="tablist">
+    <button class="scheda attiva" data-vista="documenti">Documenti</button>
+    <button class="scheda" data-vista="andamenti">Andamenti</button>
+    <button class="scheda" data-vista="promemoria">Promemoria</button>
+    <button class="scheda" data-vista="sintesi">Sintesi</button>
+  </nav>
+
+  <!-- Filtri condivisi: valgono per schermo e PDF -->
+  <section id="filtri" class="filtri">
+    <button id="btn-filtri" class="filtri-testa" aria-expanded="false">
+      <span>Filtri</span> <span id="riassunto-filtri" class="riassunto-filtri"></span>
+    </button>
+    <div id="filtri-corpo" class="filtri-corpo" hidden>
+      <div class="filtri-riga">
+        <span class="etichetta">Periodo</span>
+        <div class="gruppo-opzioni" id="opz-periodo">
+          <button data-periodo="12m">12 mesi</button>
+          <button data-periodo="24m">24 mesi</button>
+          <button data-periodo="tutto">Tutto</button>
+          <button data-periodo="custom">Date…</button>
+        </div>
+      </div>
+      <div class="filtri-riga" id="riga-date" hidden>
+        <label>Da <input type="date" id="f-da"></label>
+        <label>A <input type="date" id="f-a"></label>
+      </div>
+      <div class="filtri-riga">
+        <span class="etichetta">Valori</span>
+        <div class="gruppo-opzioni" id="opz-valori">
+          <button data-valori="tutti">Tutti</button>
+          <button data-valori="fuori">Solo fuori range</button>
+        </div>
+      </div>
+      <div class="filtri-riga">
+        <span class="etichetta">Documenti</span>
+        <div class="gruppo-check" id="opz-tipi"></div>
+      </div>
+      <div class="filtri-riga">
+        <span class="etichetta">Analiti</span>
+        <div>
+          <div class="gruppo-opzioni" id="opz-analiti-modo">
+            <button data-analiti="tutti">Tutti</button>
+            <button data-analiti="scelti">Scegli…</button>
+          </div>
+          <div id="scelta-analiti" class="scelta-analiti" hidden></div>
+        </div>
+      </div>
+      <div class="filtri-riga">
+        <span class="etichetta">Filtri salvati</span>
+        <div class="preset">
+          <select id="sel-preset"><option value="">—</option></select>
+          <button id="btn-preset-applica" class="piccolo">Applica</button>
+          <button id="btn-preset-salva" class="piccolo">Salva attuale…</button>
+          <button id="btn-preset-elimina" class="piccolo">Elimina</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <main>
+    <section id="vista-documenti" class="vista"></section>
+    <section id="vista-andamenti" class="vista" hidden></section>
+    <section id="vista-promemoria" class="vista" hidden></section>
+    <section id="vista-sintesi" class="vista" hidden></section>
+  </main>
+</div>
+
+<!-- Pannello opzioni PDF -->
+<dialog id="dlg-stampa">
+  <form method="dialog" class="dlg">
+    <h2>Crea PDF</h2>
+    <p class="info" id="stampa-info"></p>
+    <fieldset>
+      <legend>Contenuto</legend>
+      <label class="check"><input type="checkbox" id="s-quadro" checked> Farmaci e allergie</label>
+      <label class="check"><input type="checkbox" id="s-diagnosi" checked> Diagnosi riportate nei documenti</label>
+      <label class="check"><input type="checkbox" id="s-tabella" checked> Tabella valori di laboratorio</label>
+      <label class="check"><input type="checkbox" id="s-grafici" checked> Grafici degli andamenti</label>
+      <label class="check"><input type="checkbox" id="s-documenti" checked> Esiti di visite, ricoveri, imaging e PS</label>
+      <label class="check"><input type="checkbox" id="s-testo-completo"> Testo completo dei documenti (più pagine)</label>
+    </fieldset>
+    <p class="nota">Dopo "Stampa" scegli <strong>Salva come PDF</strong> come stampante, poi condividi il file.</p>
+    <div class="dlg-azioni">
+      <button value="annulla" class="piccolo">Annulla</button>
+      <button value="stampa" class="primario piccolo" id="btn-conferma-stampa">Stampa</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Contenuto di stampa: generato al momento, visibile solo in stampa -->
+<div id="stampa" class="stampa" aria-hidden="true"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
