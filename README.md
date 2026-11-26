@@ -51,6 +51,7 @@ python <percorso-repo>\tools\build_dati.py               # chiede la passphrase 
 - Copia `dati_referti.enc` sul telefono con qualsiasi mezzo (cavo, cloud, email a te stesso): è cifrato con AES-256-GCM.
 - Nell'app: scegli il file, inserisci la passphrase. Con "Tieni il file cifrato su questo dispositivo" non devi ricaricarlo ogni volta (resta salvato solo il file cifrato, mai la passphrase).
 - L'app si blocca da sola dopo 15 minuti di inattività o 5 minuti in secondo piano.
+- **Sblocco con impronta** (facoltativo, per dispositivo): dopo lo sblocco con la passphrase tocca **Impronta → Attiva**. Viene creato un passkey "Referti" (sul telefono in Gestore password di Google) e la passphrase viene salvata sul dispositivo cifrata con un segreto che il passkey restituisce solo dopo l'impronta (estensione WebAuthn PRF). Da quel momento la sicurezza è quella del blocco del dispositivo. Se rigeneri il file con un'altra passphrase, disattiva e riattiva l'impronta. Funziona solo dove browser e gestore di passkey supportano PRF (Chrome su Android con Gestore password di Google; su Windows serve Windows 11 aggiornato).
 
 ## Aggiungere nuovi referti
 

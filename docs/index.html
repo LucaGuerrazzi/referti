@@ -38,6 +38,7 @@
 
     <label class="check"><input type="checkbox" id="chk-ricorda-file" checked> Tieni il file cifrato su questo dispositivo (la passphrase non viene mai salvata)</label>
 
+    <button id="btn-sblocca-impronta" class="primario" hidden>Sblocca con impronta</button>
     <button id="btn-sblocca" class="primario">Sblocca</button>
     <button id="btn-cambia-file" class="link" hidden>Carica un altro file dati</button>
     <p id="sblocco-errore" class="errore" role="alert"></p>
@@ -50,6 +51,7 @@
     <div class="barra-titolo">Referti <span id="info-dati" class="info-dati"></span></div>
     <div class="barra-azioni">
       <button id="btn-stampa" class="primario piccolo">PDF</button>
+      <button id="btn-impronta" class="piccolo" title="Sblocco con impronta">Impronta</button>
       <button id="btn-blocca" class="piccolo">Blocca</button>
     </div>
   </header>
@@ -125,6 +127,20 @@
 </div>
 
 <!-- Pannello opzioni PDF -->
+<dialog id="dlg-impronta">
+  <form method="dialog" class="dlg">
+    <h2>Sblocco con impronta</h2>
+    <p id="impronta-stato" class="info"></p>
+    <p class="nota">Con l'impronta attiva, su questo dispositivo resta salvata la passphrase, cifrata con una chiave che si ottiene solo con l'impronta (o con il blocco schermo del telefono). La sicurezza diventa quella del blocco del dispositivo. La passphrase resta sempre utilizzabile.</p>
+    <p id="impronta-errore" class="errore" role="alert"></p>
+    <div class="dlg-azioni">
+      <button value="chiudi" class="piccolo">Chiudi</button>
+      <button type="button" id="btn-impronta-disattiva" class="piccolo" hidden>Disattiva</button>
+      <button type="button" id="btn-impronta-attiva" class="primario piccolo" hidden>Attiva</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="dlg-stampa">
   <form method="dialog" class="dlg">
     <h2>Crea PDF</h2>

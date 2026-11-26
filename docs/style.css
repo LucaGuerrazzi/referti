@@ -170,12 +170,15 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
 .dlg fieldset { border: 1px solid var(--bordo); border-radius: 8px; }
 .dlg-azioni { display: flex; justify-content: flex-end; gap: .5rem; margin-top: .8rem; }
 
+.toast { position: fixed; left: 1rem; right: 1rem; bottom: calc(1rem + env(safe-area-inset-bottom)); background: var(--testo); color: var(--sfondo); padding: .7rem 1rem; border-radius: 8px; font-size: .9rem; z-index: 50; max-width: 560px; margin: 0 auto; }
+#btn-sblocca-impronta { width: 100%; margin-top: .6rem; padding: .7rem; }
+
 /* ---------- stampa ---------- */
 .stampa { display: none; }
 @media print {
   @page { size: A4; margin: 14mm 12mm; }
   body { background: #fff; color: #000; font-size: 10.5pt; }
-  #app, #schermata-sblocco, dialog { display: none !important; }
+  #app, #schermata-sblocco, dialog, .toast { display: none !important; }
   .stampa { display: block; }
   .stampa h1 { font-size: 15pt; margin: 0 0 2mm; }
   .stampa h2 { font-size: 12pt; margin: 6mm 0 2mm; border-bottom: 1px solid #999; padding-bottom: 1mm; break-after: avoid; }

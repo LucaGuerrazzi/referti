@@ -823,8 +823,14 @@ function mostraApp() {
   aggiornaUIFiltri();
   renderVista();
 }
+function alertBreve(t) {
+  let el = $("#toast");
+  if (!el) { el = document.createElement("div"); el.id = "toast"; el.className = "toast"; el.setAttribute("role", "status"); document.body.appendChild(el); }
+  el.textContent = t; el.hidden = false;
+  clearTimeout(alertBreve._t); alertBreve._t = setTimeout(() => (el.hidden = true), 6000);
+}
 function blocca() {
-  DATI = null; VALORI = []; selezionePDF.clear();
+  DATI = null; VALORI = []; selezionePDF.clear(); passCorrente = null;
   $$(".vista").forEach((v) => (v.innerHTML = ""));
   $("#stampa").innerHTML = "";
   $("#app").hidden = true;
@@ -840,6 +846,25 @@ async function preparaSblocco() {
   $("#btn-cambia-file").hidden = !salvato;
   if (salvato) $("#info-file-salvato").textContent = `${salvato.nome} (caricato il ${fmtData(salvato.quando.slice(0, 10))})`;
   $("#sblocco-errore").textContent = "";
+  const bio = await idb.get("impronta");
+  $("#btn-sblocca-impronta").hidden = !(bio && salvato && await bioDisponibile());
+}
+async function sbloccaConImpronta() {
+  const err = $("#sblocco-errore"), b = $("#btn-sblocca-impronta");
+  err.textContent = "";
+  if (!bustaCorrente) { err.textContent = "Nessun file dati salvato su questo dispositivo."; return; }
+  b.disabled = true;
+  try {
+    const pass = await passphraseDaImpronta();
+    let dati;
+    try { dati = await decifra(bustaCorrente, pass); }
+    catch { throw new Error("La passphrase salvata non apre questo file (forse il file è stato rigenerato con un'altra passphrase): sblocca con la passphrase e riattiva l'impronta."); }
+    passCorrente = pass;
+    preparaDati(dati);
+    mostraApp();
+  } catch (e) {
+    err.textContent = messaggioWebAuthn(e);
+  } finally { b.disabled = false; }
 }
 async function sblocca() {
   const err = $("#sblocco-errore");
@@ -855,6 +880,7 @@ async function sblocca() {
   $("#btn-sblocca").disabled = true; $("#btn-sblocca").textContent = "Decifratura…";
   try {
     const dati = await decifra(bustaCorrente, pass);
+    passCorrente = pass;
     if (nomeFile && $("#chk-ricorda-file").checked) await idb.set("busta", { busta: bustaCorrente, nome: nomeFile, quando: new Date().toISOString() });
     if (nomeFile && !$("#chk-ricorda-file").checked) await idb.del("busta");
     $("#input-passphrase").value = "";
@@ -866,6 +892,96 @@ async function sblocca() {
   } finally {
     $("#btn-sblocca").disabled = false; $("#btn-sblocca").textContent = "Sblocca";
   }
+}
+
+
+// =====================================================================
+// Sblocco con impronta: passkey WebAuthn con estensione PRF.
+// Il passkey restituisce, dopo la verifica biometrica, un segreto stabile da cui
+// si deriva (HKDF) una chiave AES-GCM che cifra la passphrase. Sul dispositivo
+// resta solo la passphrase cifrata; il segreto non viene mai salvato.
+// =====================================================================
+const BIO_INFO = new TextEncoder().encode("referti-impronta-v1");
+const rnd = (n) => crypto.getRandomValues(new Uint8Array(n));
+const toB64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+let passCorrente = null; // solo in memoria mentre l'app è sbloccata
+
+async function bioDisponibile() {
+  try {
+    return !!(window.PublicKeyCredential && window.isSecureContext && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable());
+  } catch { return false; }
+}
+async function chiaveDaPrf(prf, salt) {
+  const base = await crypto.subtle.importKey("raw", prf, "HKDF", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt, info: BIO_INFO }, base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+}
+async function prfDaPasskey(credId, salt) {
+  const cred = await navigator.credentials.get({ publicKey: {
+    challenge: rnd(32), timeout: 60000, userVerification: "required",
+    allowCredentials: [{ type: "public-key", id: credId }],
+    extensions: { prf: { eval: { first: salt } } },
+  } });
+  const r = cred.getClientExtensionResults().prf;
+  if (!r || !r.results || !r.results.first) throw new Error("Il passkey non ha restituito il segreto (estensione PRF non supportata da questo dispositivo o gestore).");
+  return r.results.first;
+}
+function messaggioWebAuthn(e) {
+  if (e && e.name === "NotAllowedError") return "Operazione annullata o non autorizzata.";
+  if (e && e.name === "InvalidStateError") return "Esiste già un passkey per questa app su questo dispositivo.";
+  return (e && e.message) || "Errore durante la verifica.";
+}
+async function attivaImpronta() {
+  if (!passCorrente) throw new Error("Blocca e sblocca con la passphrase, poi riprova.");
+  const salt = rnd(32);
+  const cred = await navigator.credentials.create({ publicKey: {
+    rp: { name: "Referti" },
+    user: { id: rnd(16), name: "referti", displayName: "Referti (archivio personale)" },
+    challenge: rnd(32), timeout: 60000,
+    pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
+    authenticatorSelection: { authenticatorAttachment: "platform", residentKey: "required", userVerification: "required" },
+    extensions: { prf: { eval: { first: salt } } },
+  } });
+  const ext = cred.getClientExtensionResults().prf;
+  if (!ext || ext.enabled === false) throw new Error("Questo dispositivo o gestore di passkey non supporta l'estensione PRF: lo sblocco con impronta non è disponibile.");
+  const credId = new Uint8Array(cred.rawId);
+  // alcuni gestori restituiscono il segreto già alla creazione, altri solo alla prima verifica
+  const prf = ext.results && ext.results.first ? ext.results.first : await prfDaPasskey(credId, salt);
+  const chiave = await chiaveDaPrf(prf, salt);
+  const iv = rnd(12);
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, chiave, new TextEncoder().encode(passCorrente));
+  await idb.set("impronta", { credId: toB64(credId), salt: toB64(salt), iv: toB64(iv), ct: toB64(ct), creato: new Date().toISOString() });
+}
+async function passphraseDaImpronta() {
+  const r = await idb.get("impronta");
+  if (!r) throw new Error("Impronta non attiva su questo dispositivo.");
+  const salt = b64(r.salt);
+  const prf = await prfDaPasskey(b64(r.credId), salt);
+  const chiave = await chiaveDaPrf(prf, salt);
+  try {
+    return new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64(r.iv) }, chiave, b64(r.ct)));
+  } catch {
+    throw new Error("Il segreto restituito dal passkey non corrisponde: disattiva e riattiva l'impronta.");
+  }
+}
+async function disattivaImpronta() {
+  const r = await idb.get("impronta");
+  await idb.del("impronta");
+  // Chiede al gestore di passkey di dimenticare il passkey, dove il browser lo consente (Signal API)
+  try {
+    if (r && PublicKeyCredential.signalUnknownCredential) {
+      await PublicKeyCredential.signalUnknownCredential({ rpId: location.hostname, credentialId: r.credId.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") });
+    }
+  } catch { /* non supportato: il passkey resta nel gestore, si può eliminare a mano */ }
+}
+async function apriImpronta() {
+  const dlg = $("#dlg-impronta"), stato = $("#impronta-stato"), err = $("#impronta-errore");
+  err.textContent = "";
+  const disp = await bioDisponibile(), r = await idb.get("impronta");
+  stato.textContent = !disp ? "Questo dispositivo o browser non offre la verifica biometrica per le app web."
+    : r ? `Attiva su questo dispositivo dal ${fmtData(r.creato.slice(0, 10))}.` : "Non attiva su questo dispositivo.";
+  $("#btn-impronta-attiva").hidden = !disp || !!r;
+  $("#btn-impronta-disattiva").hidden = !r;
+  dlg.showModal();
 }
 
 // Blocco automatico: 15 minuti senza interazione, o 5 minuti con l'app in secondo piano
@@ -883,6 +999,17 @@ function init() {
   $("#input-passphrase").addEventListener("keydown", (e) => { if (e.key === "Enter") sblocca(); });
   $("#btn-cambia-file").addEventListener("click", () => { $("#sblocco-scelta-file").hidden = false; $("#sblocco-file-salvato").hidden = true; $("#btn-cambia-file").hidden = true; bustaCorrente = null; });
   $("#btn-blocca").addEventListener("click", blocca);
+  $("#btn-sblocca-impronta").addEventListener("click", sbloccaConImpronta);
+  $("#btn-impronta").addEventListener("click", apriImpronta);
+  $("#btn-impronta-attiva").addEventListener("click", async () => {
+    const err = $("#impronta-errore"); err.textContent = "";
+    try { await attivaImpronta(); $("#dlg-impronta").close(); alertBreve("Impronta attivata: dalla prossima volta puoi sbloccare con l'impronta."); }
+    catch (e) { err.textContent = messaggioWebAuthn(e); }
+  });
+  $("#btn-impronta-disattiva").addEventListener("click", async () => {
+    await disattivaImpronta(); $("#dlg-impronta").close();
+    alertBreve("Impronta disattivata e passphrase salvata cancellata. Se il passkey \"Referti\" resta in Gestore password di Google, puoi eliminarlo da lì.");
+  });
   $$(".scheda").forEach((s) => s.addEventListener("click", () => { vistaAttiva = s.dataset.vista; renderVista(); window.scrollTo(0, 0); }));
   $("#btn-stampa").addEventListener("click", apriStampa);
   $("#dlg-stampa").addEventListener("close", () => {
