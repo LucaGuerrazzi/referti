@@ -591,64 +591,132 @@ Scrivi in italiano una sintesi del quadro clinico DOCUMENTATO, con queste regole
 5. Non dare per scontato che un controllo sia stato o non sia stato eseguito: se non c'è un documento, dillo.
 6. Se trovi incongruenze tra documenti (es. allergie, valori citati diversi dagli originali), segnalale.`;
 
+const LIMITE_PARTE = 12000; // caratteri per parte: un testo incollato molto lungo può arrivare troncato
+
 function costruisciPacchetto(usaFiltri) {
-  const docs = usaFiltri ? documentiFiltrati().slice().reverse() : DATI.documenti;
-  const ids = new Set(docs.map((d) => d.id));
+  const docs = usaFiltri ? documentiFiltrati().slice().reverse() : DATI.documenti.slice();
+  const codice = new Map(docs.map((d, i) => [d.id, "D" + String(i + 1).padStart(2, "0")]));
+  const C = (id) => codice.get(id) || "?";
   const q = DATI.quadro || {};
-  const righe = [];
-  righe.push(PROMPT_SINTESI, "", "=== DATI ===", `Data del pacchetto: ${fmtData(oggiISO())}`);
-  if (q.paziente) righe.push(`Paziente: ${q.paziente}`);
-  righe.push(usaFiltri ? `Ambito: ${descriviFiltro()}` : "Ambito: tutti i documenti disponibili");
-  righe.push("", `--- Quadro attuale (aggiornato: ${q.aggiornato ? fmtData(q.aggiornato) : "data non indicata"}) ---`);
-  const tabTxt = (rs) => rs.length ? rs.map((r) => "- " + Object.entries(r).filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`).join("; ")).join("\n") : "- (nessuno indicato)";
-  righe.push("Farmaci in uso:", tabTxt(q.farmaci_in_uso || []), "Farmaci sospesi:", tabTxt(q.farmaci_sospesi || []), "Allergie e intolleranze:", tabTxt(q.allergie || []));
-  righe.push("", "--- Diagnosi riportate nei documenti ---");
-  for (const d of docs) for (const dg of d.diagnosi) righe.push(`- ${fmtData(d.data)} [${d.id}]: ${dg}`);
-  righe.push("", "--- Valori di laboratorio e parametri (serie storiche; H=alto, L=basso secondo il range del referto) ---");
-  const per = {};
-  for (const v of VALORI) if (ids.has(v.doc) && v.num != null) (per[`${v.analita}|${v.unita}`] ||= []).push(v);
-  for (const k of Object.keys(per).sort((a, b) => ORDINE_GRUPPI.indexOf(gruppoDi(a.split("|")[0])) - ORDINE_GRUPPI.indexOf(gruppoDi(b.split("|")[0])) || ordineAnalita(a.split("|")[0]) - ordineAnalita(b.split("|")[0]))) {
-    const vs = per[k]; const [id, u] = k.split("|");
-    righe.push(`${nomeAnalita(id)} [${id}] (${u || "senza unità"}): ` + vs.map((v) => `${v.data} ${v.valore}${v.flag ? " " + v.flag : ""} (rif ${rifTesto(v, true) || "n.d."})`).join("; "));
+  const r = [];
+  r.push("=== DATI ===", `Data del pacchetto: ${fmtData(oggiISO())}`);
+  if (q.paziente) r.push(`Paziente: ${q.paziente}`);
+  r.push(usaFiltri ? `Ambito: ${descriviFiltro()}` : "Ambito: tutti i documenti disponibili");
+
+  r.push("", "--- Elenco documenti (codice = id del documento, citalo così: D05 = id completo) ---");
+  for (const d of docs) r.push(`${C(d.id)} = ${d.id} | ${TIPO_SING[d.tipo] || d.tipo} | ${fmtData(d.data)} | ${d.struttura}`);
+
+  r.push("", `--- Quadro attuale, dichiarato dal paziente (aggiornato: ${q.aggiornato ? fmtData(q.aggiornato) : "data non indicata"}) ---`);
+  const tabTxt = (rs) => rs && rs.length ? rs.map((x) => "- " + Object.entries(x).filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`).join("; ")).join("\n") : "- (nessuno indicato)";
+  r.push("Farmaci in uso:", tabTxt(q.farmaci_in_uso), "Farmaci sospesi:", tabTxt(q.farmaci_sospesi), "Allergie e intolleranze:", tabTxt(q.allergie));
+
+  r.push("", "--- Diagnosi riportate nei documenti (testo originale) ---");
+  for (const d of docs) for (const dg of d.diagnosi) r.push(`- ${C(d.id)} ${d.data}: ${dg}`);
+
+  r.push("", "--- Controlli indicati nei documenti (data prevista = calcolata dalla data del documento) ---");
+  let nc = 0;
+  for (const d of docs) for (const c of d.controlli) {
+    nc++;
+    r.push(`- ${C(d.id)} ${c.controllo}: ${c.indicazione}${c.data_prevista ? ` (prevista ${c.data_prevista})` : ""}${c.stato || c.eseguito_il ? ` — segnato dal paziente: ${[c.stato, c.eseguito_il].filter(Boolean).join(" ")}` : " — esecuzione non documentata"}`);
   }
-  righe.push("", "--- Risultati qualitativi ---");
-  for (const d of docs) for (const r of d.qualitativi) righe.push(`- ${d.data} [${d.id}] ${r.esame}: ${r.esito}${r.riferimento ? ` (rif: ${r.riferimento})` : ""}`);
-  righe.push("", "--- Controlli indicati nei documenti ---");
-  for (const d of docs) for (const c of d.controlli) righe.push(`- [${d.id}] ${c.controllo}: ${c.indicazione}${c.data_prevista ? ` (data prevista calcolata ${c.data_prevista})` : ""}${c.stato || c.eseguito_il ? ` — stato: ${c.stato} ${c.eseguito_il}` : ""}`);
-  righe.push("", "--- Testo di visite, ricoveri, pronto soccorso, imaging ed endoscopie ---");
+  if (!nc) r.push("- (nessuno)");
+
+  r.push("", "--- Valori di laboratorio e parametri: per analita, data valore [H/L] codice-documento; il range è indicato una volta e ripetuto solo quando cambia ---");
+  const per = {};
+  const ids = new Set(docs.map((d) => d.id));
+  for (const v of VALORI) if (ids.has(v.doc) && v.num != null) (per[`${v.analita}|${v.unita}`] ||= []).push(v);
+  const chiavi = Object.keys(per).sort((a, b) => ORDINE_GRUPPI.indexOf(gruppoDi(a.split("|")[0])) - ORDINE_GRUPPI.indexOf(gruppoDi(b.split("|")[0])) || ordineAnalita(a.split("|")[0]) - ordineAnalita(b.split("|")[0]));
+  let gruppo = null;
+  for (const k of chiavi) {
+    const [id, u] = k.split("|"), vs = per[k];
+    if (gruppoDi(id) !== gruppo) { gruppo = gruppoDi(id); r.push(`# ${gruppo}`); }
+    let rifPrec = null; const pezzi = [];
+    for (const v of vs) {
+      const rif = rifTesto(v, true) || "n.d.";
+      const val = `${v.data} ${v.valore}${v.flag ? " " + v.flag : ""} ${C(v.doc)}`;
+      pezzi.push(rif !== rifPrec ? `[rif ${rif}] ${val}` : val);
+      rifPrec = rif;
+    }
+    r.push(`${nomeAnalita(id)} (${u || "senza unità"}): ${pezzi.join("; ")}`);
+  }
+
+  r.push("", "--- Risultati qualitativi ---");
+  let nq = 0;
+  for (const d of docs) for (const x of d.qualitativi) { nq++; r.push(`- ${C(d.id)} ${d.data} ${x.esame}: ${x.esito}${x.riferimento ? ` (rif: ${x.riferimento})` : ""}`); }
+  if (!nq) r.push("- (nessuno)");
+
+  r.push("", "--- Testo di visite, ricoveri, pronto soccorso, imaging ed endoscopie (sezioni originali) ---");
   for (const d of docs) {
     if (eLab(d) && !d.citati.length) continue;
-    righe.push("", `### ${d.id} (${TIPO_SING[d.tipo] || d.tipo}, ${fmtData(d.data)}, ${d.struttura})`);
-    for (const s of d.sezioni) {
-      if (TITOLI_STRUTTURATI.test(s.titolo) && !s.testo) continue;
-      if (s.testo) righe.push(`${s.livello === 3 ? "  " : ""}[${s.titolo}] ${s.testo.replace(/\*\*/g, "").replace(/\n+/g, " / ")}`);
-      for (const t of s.tabelle) for (const r of t.righe) righe.push(`  - ${Object.values(r).filter(Boolean).join(" | ")}`);
+    r.push("", `### ${C(d.id)} ${TIPO_SING[d.tipo] || d.tipo}, ${fmtData(d.data)}`);
+    for (const sz of d.sezioni) {
+      if (/^controlli indicati/i.test(sz.titolo)) continue; // già nella sezione controlli
+      if (TITOLI_STRUTTURATI.test(sz.titolo) && !sz.testo) continue;
+      if (sz.testo) r.push(`[${sz.titolo}] ${sz.testo.replace(/\*\*/g, "").replace(/\n+/g, " / ")}`);
+      for (const t of sz.tabelle) for (const x of t.righe) r.push(`  - ${Object.values(x).filter(Boolean).join(" | ")}`);
     }
-    if (d.citati.length) righe.push("  [Valori citati, fonte secondaria] " + d.citati.map((c) => `${c.data_citata} ${c.nome_originale || c.analita} ${c.valore}${c.unita ? " " + c.unita : ""}`).join("; "));
-    if (d.vaccinazioni.length) for (const v of d.vaccinazioni) righe.push("  - " + Object.entries(v).filter(([, x]) => x).map(([k, x]) => `${k}: ${x}`).join("; "));
+    if (d.citati.length) r.push("[Valori citati nel testo, fonte secondaria, non confermati da referto] " + d.citati.map((c) => `${c.data_citata} ${c.nome_originale || c.analita} ${c.valore}${c.unita ? " " + c.unita : ""}`).join("; "));
+    for (const v of d.vaccinazioni) r.push("  - " + Object.entries(v).filter(([, x]) => x).map(([k, x]) => `${k}: ${x}`).join("; "));
   }
-  return righe.join("\n");
+  return r.join("\n");
 }
+
+// Divide il pacchetto in parti sotto LIMITE_PARTE, tagliando solo a fine riga.
+// Ogni parte dichiara il proprio numero e termina con un marcatore: chi legge può accorgersi se manca qualcosa.
+function partiPacchetto(dati) {
+  const righe = dati.split("\n"), blocchi = [];
+  let cur = [];
+  const len = (a) => a.reduce((n, x) => n + x.length + 1, 0);
+  for (const riga of righe) {
+    const limite = blocchi.length === 0 ? LIMITE_PARTE - PROMPT_SINTESI.length - 900 : LIMITE_PARTE - 300;
+    if (cur.length && len(cur) + riga.length + 1 > limite) { blocchi.push(cur); cur = []; }
+    cur.push(riga);
+  }
+  if (cur.length) blocchi.push(cur);
+  const n = blocchi.length, totRighe = righe.length;
+  const istruzioni = PROMPT_SINTESI + `
+
+7. I dati arrivano in ${n} ${n === 1 ? "parte" : "parti"} (${totRighe} righe di dati in tutto). Ogni parte termina con la riga "=== FINE PARTE k/${n} ===". ${n > 1 ? `Dopo ogni parte tranne l'ultima rispondi solo "Ricevuta parte k/${n}". Scrivi la sintesi solo dopo la parte ${n}/${n}.` : ""} Se una parte non termina con la sua riga di fine, oppure le righe ricevute non corrispondono al totale, il testo è arrivato troncato: non scrivere la sintesi, dimmi quale parte rimandare.`;
+  return blocchi.map((b, i) => (i === 0 ? istruzioni + "\n\n" : `Parte ${i + 1}/${n} dei dati (continua dalla parte ${i}).\n\n`) + b.join("\n") + `\n\n=== FINE PARTE ${i + 1}/${n} (${b.length} righe di dati) ===`);
+}
+
+async function copia(testo, esitoEl) {
+  let ok = false;
+  try { await navigator.clipboard.writeText(testo); ok = true; } catch {
+    const ta = $("#testo-sintesi"); ta.value = testo; ta.focus(); ta.select();
+    try { ok = document.execCommand("copy"); } catch { ok = false; }
+  }
+  esitoEl.textContent = ok ? "copiata negli appunti" : "selezionala e copiala a mano";
+}
+
 function renderSintesi() {
   const p = calcolaPromemoria();
   const el = $("#vista-sintesi");
   el.innerHTML = `
     <h2>Prepara la sintesi</h2>
-    <p class="info">Genera un testo con istruzioni e dati da incollare in una chat con Claude. L'app non invia nulla: decidi tu se e dove incollarlo.</p>
+    <p class="info">Genera istruzioni e dati da incollare in una chat con Claude. L'app non invia nulla: decidi tu se e dove incollarlo.</p>
     ${p.avvisi.map((a) => `<div class="avviso-box">${esc(a)}</div>`).join("")}
     <label class="check"><input type="checkbox" id="chk-sintesi-filtri"> Usa i filtri attuali (altrimenti tutti i documenti)</label>
-    <div class="azioni-lista">
-      <button class="primario" id="btn-prepara">Prepara e copia</button>
-      <span class="info" id="esito-copia"></span>
-    </div>
-    <textarea id="testo-sintesi" readonly placeholder="Il testo comparirà qui."></textarea>
-    <p class="nota">Il testo contiene dati sanitari in chiaro. Dopo averlo incollato, svuota gli appunti se usi un dispositivo condiviso.</p>`;
-  $("#btn-prepara").onclick = async () => {
-    const t = costruisciPacchetto($("#chk-sintesi-filtri").checked);
-    const ta = $("#testo-sintesi"); ta.value = t;
-    let ok = false;
-    try { await navigator.clipboard.writeText(t); ok = true; } catch { ta.focus(); ta.select(); try { ok = document.execCommand("copy"); } catch { ok = false; } }
-    $("#esito-copia").textContent = `${t.length.toLocaleString("it-IT")} caratteri · ${ok ? "copiato negli appunti" : "selezionalo e copialo a mano"}`;
+    <div class="azioni-lista"><button class="primario" id="btn-prepara">Prepara</button><span class="info" id="info-pacchetto"></span></div>
+    <div id="parti"></div>
+    <textarea id="testo-sintesi" readonly placeholder="Anteprima del testo." hidden></textarea>
+    <p class="nota">Un testo incollato molto lungo può arrivare troncato: per questo il pacchetto è diviso in parti da copiare e incollare una alla volta, nell'ordine, nella stessa chat. Il testo contiene dati sanitari in chiaro: dopo averlo incollato, svuota gli appunti se usi un dispositivo condiviso.</p>`;
+  $("#btn-prepara").onclick = () => {
+    const parti = partiPacchetto(costruisciPacchetto($("#chk-sintesi-filtri").checked));
+    const tot = parti.reduce((n, x) => n + x.length, 0);
+    $("#info-pacchetto").textContent = `${parti.length} ${parti.length === 1 ? "parte" : "parti"} · ${tot.toLocaleString("it-IT")} caratteri`;
+    $("#parti").innerHTML = `<ul class="lista-semplice">${parti.map((x, i) => `<li><button class="piccolo" data-parte="${i}">Copia parte ${i + 1}/${parti.length}</button> <span class="meta">${x.length.toLocaleString("it-IT")} caratteri</span> <span class="meta" id="esito-${i}"></span></li>`).join("")}</ul>
+      <button class="piccolo" id="btn-scarica">Scarica come file .txt</button>`;
+    $("#parti").onclick = (e) => {
+      const b = e.target.closest("button[data-parte]");
+      if (b) { const i = Number(b.dataset.parte); copia(parti[i], $("#esito-" + i)); b.closest("li").classList.add("copiata"); }
+      if (e.target.id === "btn-scarica") {
+        const url = URL.createObjectURL(new Blob([parti.join("\n\n")], { type: "text/plain;charset=utf-8" }));
+        const a = document.createElement("a"); a.href = url; a.download = `sintesi_referti_${oggiISO()}.txt`; a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 2000);
+      }
+    };
+    const ta = $("#testo-sintesi"); ta.hidden = false; ta.value = parti.join("\n\n");
   };
 }
 

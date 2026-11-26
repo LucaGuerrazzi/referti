@@ -1,5 +1,5 @@
 // Service worker: mette in cache SOLO i file dell'app (codice), mai i dati.
-const VERSIONE = "referti-v2";
+const VERSIONE = "referti-v3";
 const FILE = ["./", "index.html", "app.js", "style.css", "manifest.webmanifest", "icon.svg"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(VERSIONE).then((c) => c.addAll(FILE)).then(() => self.skipWaiting()));
