@@ -96,7 +96,9 @@ code { font-size: .9em; }
 .scelta-analiti h4 { margin: .5rem 0 .2rem; font-size: .85rem; color: var(--testo-2); display: flex; justify-content: space-between; }
 .scelta-analiti .check { margin: .1rem 0; }
 .preset { display: flex; flex-wrap: wrap; gap: .35rem; }
-.preset select { width: auto; min-width: 160px; }
+.preset select { width: auto; min-width: 200px; }
+.preset-nuovo { display: flex; gap: .35rem; flex-basis: 100%; }
+.preset-nuovo input { flex: 1; }
 
 /* ---------- contenuti ---------- */
 main { padding: 1rem; max-width: 980px; margin: 0 auto; }

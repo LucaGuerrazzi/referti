@@ -104,10 +104,13 @@
       <div class="filtri-riga">
         <span class="etichetta">Filtri salvati</span>
         <div class="preset">
-          <select id="sel-preset"><option value="">—</option></select>
-          <button id="btn-preset-applica" class="piccolo">Applica</button>
-          <button id="btn-preset-salva" class="piccolo">Salva attuale…</button>
+          <select id="sel-preset" aria-label="Filtri salvati"><option value="">— scegli per applicare —</option></select>
           <button id="btn-preset-elimina" class="piccolo">Elimina</button>
+          <div class="preset-nuovo">
+            <input type="text" id="nome-preset" placeholder="Nome per i filtri attuali (es. Ultimo anno fuori range)" maxlength="60">
+            <button id="btn-preset-salva" class="piccolo">Salva</button>
+          </div>
+          <span id="esito-preset" class="nota" role="status"></span>
         </div>
       </div>
     </div>
@@ -135,6 +138,7 @@
       <label class="check"><input type="checkbox" id="s-documenti" checked> Esiti di visite, ricoveri, imaging e PS</label>
       <label class="check"><input type="checkbox" id="s-testo-completo"> Testo completo dei documenti (più pagine)</label>
     </fieldset>
+    <label class="check" id="riga-solo-selezionati" hidden><input type="checkbox" id="s-solo-selezionati" checked> Usa solo i documenti selezionati con la casella "PDF" (togli la spunta per usare i filtri)</label>
     <p class="nota">Dopo "Stampa" scegli <strong>Salva come PDF</strong> come stampante, poi condividi il file.</p>
     <div class="dlg-azioni">
       <button value="annulla" class="piccolo">Annulla</button>

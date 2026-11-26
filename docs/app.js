@@ -134,7 +134,7 @@ const eLab = (d) => d.tipo === "esame" && (d.valori.length > 0 || ["ematochimici
 function preparaDati(dati) {
   DATI = dati;
   VALORI = [];
-  for (const d of dati.documenti) for (const v of d.valori) VALORI.push({ ...v, data: d.data, doc: d.id });
+  for (const d of dati.documenti) for (const v of d.valori) VALORI.push({ ...v, data: d.data, doc: d.id, tipoDoc: d.tipo });
   VALORI.sort((a, b) => (a.data < b.data ? -1 : a.data > b.data ? 1 : 0));
 }
 
@@ -169,7 +169,7 @@ function serieFiltrate() {
   // { analita: [valori nel periodo] } ; con "solo fuori range" tiene gli analiti con almeno un valore fuori, ma con tutti i punti
   const per = {};
   for (const v of VALORI) {
-    if (!nelPeriodo(v.data) || !analitaAmmesso(v.analita) || v.num == null) continue;
+    if (!nelPeriodo(v.data) || !filtro.tipi.includes(v.tipoDoc) || !analitaAmmesso(v.analita) || v.num == null) continue;
     (per[v.analita] ||= []).push(v);
   }
   if (filtro.valori === "fuori") for (const k of Object.keys(per)) if (!per[k].some(fuori)) delete per[k];
@@ -211,7 +211,7 @@ function costruisciUIFiltri() {
 }
 function aggiornaPreset() {
   const p = store.get("preset", {});
-  $("#sel-preset").innerHTML = `<option value="">—</option>` + Object.keys(p).sort().map((n) => `<option>${esc(n)}</option>`).join("");
+  $("#sel-preset").innerHTML = `<option value="">— scegli per applicare —</option>` + Object.keys(p).sort().map((n) => `<option>${esc(n)}</option>`).join("");
 }
 function applicaFiltri() { salvaFiltro(); aggiornaUIFiltri(); renderVista(); }
 
@@ -234,18 +234,23 @@ function collegaFiltri() {
     filtro.analiti = tutti ? filtro.analiti.filter((x) => !ids.includes(x)) : [...new Set([...filtro.analiti, ...ids])];
     applicaFiltri();
   });
+  const esitoPreset = (t) => { $("#esito-preset").textContent = t; setTimeout(() => { if ($("#esito-preset").textContent === t) $("#esito-preset").textContent = ""; }, 4000); };
   $("#btn-preset-salva").addEventListener("click", () => {
-    const nome = prompt("Nome del filtro (es. Ultimo anno fuori range):");
-    if (!nome) return;
-    const p = store.get("preset", {}); p[nome.trim()] = { ...filtro }; store.set("preset", p); aggiornaPreset(); $("#sel-preset").value = nome.trim();
+    const nome = $("#nome-preset").value.trim();
+    if (!nome) { esitoPreset("Scrivi un nome prima di salvare."); $("#nome-preset").focus(); return; }
+    const p = store.get("preset", {}); p[nome] = { ...filtro }; store.set("preset", p);
+    if (!store.get("preset", {})[nome]) { esitoPreset("Non riesco a salvare in questo browser (memoria locale non disponibile)."); return; }
+    aggiornaPreset(); $("#sel-preset").value = nome; $("#nome-preset").value = "";
+    esitoPreset(`Salvato "${nome}".`);
   });
-  $("#btn-preset-applica").addEventListener("click", () => {
+  $("#nome-preset").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#btn-preset-salva").click(); });
+  $("#sel-preset").addEventListener("change", () => {
     const n = $("#sel-preset").value; const p = store.get("preset", {});
-    if (n && p[n]) { filtro = { ...FILTRO_DEFAULT, ...p[n] }; applicaFiltri(); }
+    if (n && p[n]) { filtro = { ...FILTRO_DEFAULT, ...p[n] }; applicaFiltri(); $("#sel-preset").value = n; esitoPreset(`Applicato "${n}".`); }
   });
   $("#btn-preset-elimina").addEventListener("click", () => {
     const n = $("#sel-preset").value; if (!n) return;
-    const p = store.get("preset", {}); delete p[n]; store.set("preset", p); aggiornaPreset();
+    const p = store.get("preset", {}); delete p[n]; store.set("preset", p); aggiornaPreset(); esitoPreset(`Eliminato "${n}".`);
   });
 }
 
@@ -309,6 +314,7 @@ function renderDocumenti() {
   el.innerHTML = `
     <div class="azioni-lista">
       <span class="info">${docs.length} documenti · selezionati per PDF: <strong id="n-sel">${selezionePDF.size}</strong></span>
+      ${(filtro.valori === "fuori" || filtro.analitiModo === "scelti") && docs.some((d) => !eLab(d)) ? `<p class="nota" style="flex-basis:100%">"Solo fuori range" e la scelta degli analiti agiscono sugli esami di laboratorio. Visite, ricoveri, PS, imaging e vaccinazioni si includono o escludono con "Documenti".</p>` : ""}
       <button class="piccolo" id="btn-sel-nessuno">Deseleziona tutti</button>
     </div>
     ${docs.map((d) => {
@@ -725,6 +731,8 @@ function renderSintesi() {
 // =====================================================================
 function apriStampa() {
   const n = selezionePDF.size;
+  $("#riga-solo-selezionati").hidden = !n;
+  $("#s-solo-selezionati").checked = true;
   $("#stampa-info").innerHTML = n
     ? `Verranno inclusi i <strong>${n} documenti selezionati</strong> (il filtro sui valori resta attivo: ${filtro.valori === "fuori" ? "solo fuori range" : "tutti i valori"}).`
     : `Verrà incluso ciò che corrisponde ai filtri attuali.<br>${esc(descriviFiltro())}`;
@@ -734,14 +742,15 @@ function apriStampa() {
 }
 function generaStampa() {
   const opz = { quadro: $("#s-quadro").checked, diagnosi: $("#s-diagnosi").checked, tabella: $("#s-tabella").checked, grafici: $("#s-grafici").checked, documenti: $("#s-documenti").checked, completo: $("#s-testo-completo").checked };
-  const docs = selezionePDF.size ? DATI.documenti.filter((d) => selezionePDF.has(d.id)) : documentiFiltrati().slice().reverse();
+  const usaSel = selezionePDF.size && $("#s-solo-selezionati").checked;
+  const docs = usaSel ? DATI.documenti.filter((d) => selezionePDF.has(d.id)) : documentiFiltrati().slice().reverse();
   const ids = new Set(docs.map((d) => d.id));
   const date = docs.map((d) => d.data).filter(Boolean).sort();
   const q = DATI.quadro || {};
   let h = `<h1>Riepilogo referti</h1>
     <div class="intest">
       Generato il ${fmtData(oggiISO())} dal paziente con un'applicazione personale, a partire da trascrizioni dei referti originali verificate dal paziente.<br>
-      <strong>Contenuto:</strong> ${selezionePDF.size ? `${docs.length} documenti selezionati` : esc(descriviFiltro())}${date.length ? ` · documenti dal ${fmtData(date[0])} al ${fmtData(date[date.length - 1])}` : ""}.<br>
+      <strong>Contenuto:</strong> ${usaSel ? `${docs.length} documenti selezionati` : esc(descriviFiltro())}${date.length ? ` · documenti dal ${fmtData(date[0])} al ${fmtData(date[date.length - 1])}` : ""}.<br>
       <span class="avvertenza">I valori fuori range sono quelli segnalati dal laboratorio (o, se non segnalati, calcolati sul range del referto: indicati con *). In caso di dubbio fa fede il referto originale.</span>
     </div>`;
   if (opz.quadro) {
